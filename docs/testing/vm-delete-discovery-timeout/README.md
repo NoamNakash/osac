@@ -1,11 +1,12 @@
 # VM create/delete extended-discovery evidence pack
 
-Status: candidate behavior reproduced in simulation, not confirmed against real AAP.
+Status: candidate reproduced in simulation. Real AWX boundary tests confirm late commit after client timeout; the complete VM/finalizer failure remains unconfirmed.
 This is the bug-investigation branch `NO-ISSUE/vm-delete-discovery-investigation`.
 Its base is the cleaned DST branch `NO-ISSUE/DST-01-replay-baseline` at `b5c40cd55`.
 The investigation diff adds only this directory. The inherited DST harness supplies the real-controller simulation used by the reproducer.
 DST Tasks 1.01–1.05 remain on the DST branch. No production fix is included here.
 
+- [Real AWX execution results and traces](live-awx/README.md)
 - [Current findings and open evidence](findings.md)
 - [LLM investigation handoff](investigation-handoff.txt)
 - [Code and contract audit](audit.md)
@@ -51,7 +52,7 @@ No actual orphaned VM or real-AAP failure has been observed. The finalizer asser
 The reconciler and task engine are production code. AAP, Kubernetes persistence, and guest progression are simulated in these commands.
 Real API fidelity has separate Envtest coverage. That coverage does not establish AAP launch/commit/visibility guarantees.
 The model does not execute the deployed Ansible workflow or custom hooks. Provider deletion fences must be validated separately.
-No target Red Hat Controller build or gateway configuration has been collected. Read-only inspection found an existing AWX dev-full environment, documented in [findings.md](findings.md). No live fault injection has run.
+No target Red Hat Controller build or gateway configuration has been collected. The existing AWX dev-full environment was used for isolated boundary fault cases, documented in [live-awx/README.md](live-awx/README.md). No live OSAC VM/finalizer reproduction has run.
 No local AAP is created or started. The owner message is prepared for the user to send, not sent automatically.
 
 ## Checks executed for this package
@@ -60,7 +61,7 @@ No local AAP is created or started. The owner message is prepared for the user t
 - Portable finalizer continuation, seed 17: expected exit 1 and the finalizer invariant marker.
 - Normal standalone DST suite, seed 17: passed with unavailable Envtest assets.
 - The implementing agent previously reported full operator, focused Envtest, lint, and staged secret-scan passes through `e8715a802`.
-- No real-AAP fault cases have run. Controller build, deployed route configuration, supported guarantees, and live correlated traces remain unavailable.
+- No Red Hat AAP or complete VM/finalizer fault case has run. The later AWX boundary results provide correlated job/transaction evidence, with their explicit limits.
 
 ## Branch separation
 

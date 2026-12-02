@@ -1,0 +1,144 @@
+{
+  "observed_utc": "2026-12-02T11:40:42.102790+00:00",
+  "awx": {
+    "ha": false,
+    "version": "24.6.1"
+  },
+  "route": "localhost port-forward -> awx-service -> AWX nginx -> uWSGI -> Django -> PostgreSQL",
+  "osac_api_route": "in-cluster awx-service, HTTP, /api/v2",
+  "nginx_uwsgi_read_timeout_seconds": 120,
+  "test_client_timeout_seconds": 30,
+  "audit_configured": false,
+  "templates": [
+    {
+      "id": 7,
+      "name": "Demo Job Template",
+      "project": 6,
+      "inventory": 1,
+      "playbook": "hello_world.yml",
+      "execution_environment": null,
+      "ask_labels_on_launch": false
+    },
+    {
+      "id": 16,
+      "name": "osac-create-compute-instance",
+      "project": 8,
+      "inventory": 5,
+      "playbook": "osac-aap/playbook_osac_create_compute_instance.yml",
+      "execution_environment": 4,
+      "ask_labels_on_launch": false
+    },
+    {
+      "id": 17,
+      "name": "osac-delete-compute-instance",
+      "project": 8,
+      "inventory": 5,
+      "playbook": "osac-aap/playbook_osac_delete_compute_instance.yml",
+      "execution_environment": 4,
+      "ask_labels_on_launch": false
+    }
+  ],
+  "principals": {
+    "osac": {
+      "id": 1,
+      "username": "admin",
+      "is_superuser": true
+    },
+    "admin": {
+      "id": 1,
+      "username": "admin",
+      "is_superuser": true
+    }
+  },
+  "execution_environments": [
+    {
+      "id": 4,
+      "name": "osac-aap-ee",
+      "image": "ghcr.io/osac-project/osac-aap:latest",
+      "pull": "missing"
+    },
+    {
+      "id": 3,
+      "name": "Control Plane Execution Environment",
+      "image": "quay.io/ansible/awx-ee:24.6.1",
+      "pull": ""
+    },
+    {
+      "id": 2,
+      "name": "AWX EE (latest)",
+      "image": "quay.io/ansible/awx-ee:latest",
+      "pull": ""
+    },
+    {
+      "id": 1,
+      "name": "AWX EE (24.6.1)",
+      "image": "quay.io/ansible/awx-ee:24.6.1",
+      "pull": ""
+    }
+  ],
+  "runtime_images": [
+    {
+      "pod": "awx-task-659589976f-kc66x",
+      "containers": [
+        {
+          "name": "awx-ee",
+          "imageID": "quay.io/ansible/awx-ee@sha256:89593d2a0268acacdbd1c075d8810ab50d961cf7769e36de19219bb6cb4efcc1"
+        },
+        {
+          "name": "awx-rsyslog",
+          "imageID": "quay.io/ansible/awx@sha256:5d47e132014ae4c6a026a2e8f19ce7b3cf3c8f313d59e44fdfa95cd9f3669209"
+        },
+        {
+          "name": "awx-task",
+          "imageID": "quay.io/ansible/awx@sha256:5d47e132014ae4c6a026a2e8f19ce7b3cf3c8f313d59e44fdfa95cd9f3669209"
+        },
+        {
+          "name": "redis",
+          "imageID": "docker.io/library/redis@sha256:b6b6e3dc0c0952737748e55d5d885272840c7e42ba41ab1d5489f693419882f5"
+        }
+      ]
+    },
+    {
+      "pod": "awx-web-5f7c6dd945-lbrzh",
+      "containers": [
+        {
+          "name": "awx-rsyslog",
+          "imageID": "quay.io/ansible/awx@sha256:5d47e132014ae4c6a026a2e8f19ce7b3cf3c8f313d59e44fdfa95cd9f3669209"
+        },
+        {
+          "name": "awx-web",
+          "imageID": "quay.io/ansible/awx@sha256:5d47e132014ae4c6a026a2e8f19ce7b3cf3c8f313d59e44fdfa95cd9f3669209"
+        },
+        {
+          "name": "redis",
+          "imageID": "docker.io/library/redis@sha256:b6b6e3dc0c0952737748e55d5d885272840c7e42ba41ab1d5489f693419882f5"
+        }
+      ]
+    },
+    {
+      "pod": "osac-operator-6794dbf6-fgbvr",
+      "containers": [
+        {
+          "name": "manager",
+          "imageID": "ghcr.io/osac-project/osac-operator@sha256:e72761d58ad0faebe01cc372082a6186718803b0d72c1942e242e76859ed01da"
+        }
+      ]
+    },
+    {
+      "pod": "osac-operator-console-proxy-5474c5cb6c-c88ln",
+      "containers": [
+        {
+          "name": "console-proxy",
+          "imageID": "ghcr.io/osac-project/osac-operator@sha256:e72761d58ad0faebe01cc372082a6186718803b0d72c1942e242e76859ed01da"
+        }
+      ]
+    }
+  ],
+  "no_global_configuration_changes": true,
+  "database": {
+    "version": "PostgreSQL 15.19",
+    "statement_timeout": "0",
+    "lock_timeout": "0",
+    "django_atomic_requests": true
+  }
+}

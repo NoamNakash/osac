@@ -41,3 +41,12 @@ Retain the failing schedule as a regression and a definitive no-launch case for 
 Do not weaken the oracle, omit the failure, or extend the timeout as a safety claim without supporting guarantees.
 If the provider sequence is impossible or safely fenced, document the evidence and correct the model.
 Report verified behavior, assumptions, remaining uncertainty, affected consumers, exact checks and any proposed fix.
+
+REAL AWX UPDATE
+Read live-awx/README.md and events.jsonl in this bundle.
+Real AWX 24.6.1 tests completed on 2026-12-02 11:33:39–11:37:02 UTC using dedicated Demo template copies.
+Post-commit response loss left job 46 immediately discoverable with its label.
+A row lock on dedicated template 52 blocked a real launch transaction for 180 seconds. The 30-second client timed out, but the request later committed and job 48 ran successfully.
+With label prompting disabled, control job 44 was accepted while the label was ignored; discovery returned empty success.
+OSAC and admin credentials resolve to the same superuser here. These are AWX boundary results, not actual OSAC VM/finalizer ordering evidence.
+The complete candidate remains open. No existing template/operator/VM was changed. No Red Hat AAP guarantee was established.

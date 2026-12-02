@@ -27,7 +27,7 @@ See [audit.md](audit.md) for the source identifiers, contract qualifications, an
 ## Existing dev-full environment: read-only observations
 
 The user selected reuse of an existing local Kind dev-full environment rather than creation of another cluster.
-No new AAP or cluster was created, and no deployment changes, fault injection or destructive cleanup ran.
+At initial inspection, no new AAP or cluster was created and no deployment changes, fault injection or destructive cleanup ran. Subsequent test-owned AWX boundary cases are recorded below.
 
 | Item | Observed state | Evidence limit |
 |---|---|---|
@@ -42,7 +42,7 @@ No new AAP or cluster was created, and no deployment changes, fault injection or
 
 Local kubeconfig contents, credentials, exact local access paths, and confidential endpoint configuration are intentionally excluded from this public bundle.
 Use a deployment-owner-supplied kubeconfig and explicit context/namespace for subsequent access.
-Browser reachability, label settings, actual OSAC-principal permissions, and route transaction behavior have not been verified.
+Browser reachability and the full principal authorization scope remain unverified. Label configuration, principal identity, and the tested launch/discovery behavior now have recorded AWX boundary evidence.
 
 ## What would close the candidate
 
@@ -55,4 +55,18 @@ Browser reachability, label settings, actual OSAC-principal permissions, and rou
 
 An AWX reproduction would confirm the outcome for that AWX build and route. It would not establish all target AAP product guarantees.
 A successful happy-path run cannot establish a hard bound or disprove the candidate.
-The [validation plan](validation-plan.md) and [owner request](deployment-owner-request.md) are prepared but have not been executed or sent.
+The [validation plan](validation-plan.md) is partially exercised at the AWX boundary. Its full VM/finalizer procedure remains unexecuted. The [owner request](deployment-owner-request.md) has not been sent.
+
+## Real AWX boundary tests completed
+
+See [the execution report](live-awx/README.md) and its timestamped JSONL evidence.
+The tests used real AWX 24.6.1 and PostgreSQL, with dedicated copies of its Demo template.
+No existing template, operator deployment, ComputeInstance or VM was modified.
+
+- Label-disabled control: AWX returned `ignored_fields.labels` and the committed job had no labels. Both principals saw empty successful discovery.
+- Post-commit response loss: an independent database observer saw the job before its response was dropped. Both principals found it promptly.
+- Pre-commit timeout: a transaction lock on the test template kept the launch blocked for 180 seconds. The client timed out, but the same launch later committed and ran successfully.
+- OSAC and admin credentials map to the same AWX superuser in this cluster, so no distinct-RBAC comparison is established.
+- The test did not exercise OSAC finalizer removal, stock VM provisioning, last VM writes or deployed tombstone protection.
+
+The late-commit precondition is now demonstrated on this real AWX path. The complete OSAC candidate remains open.

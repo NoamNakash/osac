@@ -1,6 +1,6 @@
 # Deployment validation plan
 
-Status: prepared, not executed. Owner: target VMaaS deployment operator with AAP and hub audit access.
+Status: AWX-only boundary cases executed with a Demo playbook; the full VM/finalizer procedure below remains unexecuted. See [results](live-awx/README.md). Owner: target VMaaS deployment operator with AAP and hub audit access.
 Use an existing, explicitly authorized disposable test deployment or tenant. No new local AAP is requested.
 The deployment owner selects the fault mechanism and exact instrumentation for its versions.
 This plan does not authorize faults against shared production traffic or unrelated jobs.
@@ -94,4 +94,4 @@ Return redacted configuration, timeline, exact commands/instrumentation, raw-evi
 Do not call the candidate closed solely because one happy-path run succeeds.
 For a future fix, preserve the original failing schedule and add a definitive no-launch case showing deletion still completes.
 The deployment owner inventories and removes only test-owned residual jobs/resources through its approved cleanup process.
-No real-AAP validation or cleanup has been performed as part of preparing this plan.
+Real AWX boundary execution is recorded separately. No Red Hat AAP validation, complete VM/finalizer execution, or test-object deletion has been performed.

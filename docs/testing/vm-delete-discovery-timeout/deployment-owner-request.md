@@ -26,3 +26,8 @@ Please return the redacted timeline, exact target versions, instrumentation, and
 If instrumentation cannot establish commit timing, please mark that unknown rather than infer it from the timeout or job creation field.
 
 No production behavior was changed, and no local AAP was created or started for this work.
+
+Update: isolated real AWX 24.6.1 boundary runs are now available in `live-awx/README.md`.
+A launch blocked before commit survived client timeout and later executed after a three-minute test-template row lock.
+A committed labeled job remained discoverable after response loss. Disabled label prompting separately caused label omission.
+These Demo-playbook results do not establish the target Controller/gateway guarantees or actual VM-write/finalizer ordering.

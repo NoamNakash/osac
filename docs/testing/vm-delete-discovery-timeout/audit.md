@@ -65,3 +65,10 @@ No upstream AWX code review is claimed by this audit. An upstream source interpr
 The two live cases in [validation-plan.md](validation-plan.md) distinguish those possibilities.
 Also retain a definitive no-launch case when evaluating any future fix, so deletion liveness is measured alongside safety.
 Shared-engine changes would affect other callers, including networking and ClusterOrder controllers. Review those consumers before any functional fix.
+
+## Subsequent real AWX evidence
+
+The [live AWX report](live-awx/README.md) demonstrates a late commit after client timeout under a test-template row lock.
+Post-commit response loss did not conceal the committed labeled job in that run.
+Template label prompting disabled caused label omission in a separate control.
+These findings refine the provider assumptions without proving a complete deployed OSAC VM deletion failure.

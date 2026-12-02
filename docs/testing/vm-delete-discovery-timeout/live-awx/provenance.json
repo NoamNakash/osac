@@ -1,0 +1,6 @@
+{
+  "recorded_run": "dst-live-20261202T113339Z",
+  "executed_driver_sha256": "7c2156bdda7093f0924a3ef9f1a2bddb2b44377edb7c19908656a318c2fc45f5",
+  "published_driver_sha256": "22b78cde9af85fdfdba84564b40d5048e8d006bcc63d26017346d2f2d1fc9de0",
+  "adaptation": "Output directory parameterized; access helper parameterized and opt-in guard added. Test logic is unchanged. Published portability wrapper was syntax-checked; the recorded live run used the original local wrapper."
+}
