@@ -1,0 +1,43 @@
+Investigate the VM deletion / uncertain AAP launch candidate in this branch.
+
+Branch: NO-ISSUE/vm-delete-discovery-investigation, in the NoamNakash/osac fork.
+Base dependency: NO-ISSUE/DST-01-replay-baseline at b5c40cd55.
+The DST branch owns the reusable simulation harness and passing corpus. This branch's added files own the bug findings and reproduction bundle.
+No functional fix has been implemented. Preserve production behavior until a separately scoped fix is authorized.
+
+Start with README.md, findings.md, audit.md and validation-plan.md in docs/testing/vm-delete-discovery-timeout/.
+From the repository root, run:
+
+python3 docs/testing/vm-delete-discovery-timeout/reproduce.py --seed 17
+python3 docs/testing/vm-delete-discovery-timeout/reproduce.py --seed 17 --observe-finalizer
+
+Both are expected to exit 1 with distinct safety-invariant failures. Exit 2 means inconclusive execution failure.
+The script creates temporary Go overlays; it does not edit production source or need a live cluster/AAP.
+
+The modeled sequence accepts provision job 5001, loses its response, restarts OSAC and requests deletion.
+Discovery stays empty for three minutes. Resource creation remains possible until 3m15s.
+Production code starts deprovision at 2m1s and removes the ComputeInstance at 2m2s.
+The second replay bypasses only the earlier deprovision assertion and preserves the finalizer oracle.
+It stops before actual late resource creation, so no orphaned VM has been observed.
+
+Inspect networktask.Engine.launchJob, poll, resolveByLabel, CancelForDelete and cancelEntryForDelete in osac-operator/internal/networktask/engine.go.
+LostLaunchTimeout is two minutes. A Running entry without a discoverable job ID becomes Cancelled after that interval.
+Later calls can recover a late job while the object still exists. Inspect ComputeInstanceReconciler.removeVM, vmResourcesGone and handleDelete for the finalizer transition.
+Existing TestCancelForDeleteCancelsLateJob exercises late rediscovery but keeps the object available for another call.
+The shared engine documentation relies on provider tombstones after finalizer removal; validate their applicability to the actual VM workflow.
+The inspected finalizer helper skips its own update if the CR is absent without aborting the caller. Verify custom hooks and admission/provider fences.
+
+This is a simulated failure with real controller code, not a confirmed real-AAP defect.
+Validate two real-provider cases separately: drop a response after commit, and time out the client before commit.
+Use authoritative server evidence for commit/rollback and compare attempt-label queries under the OSAC and admin principals.
+Capture job identity/labels, cancellation acknowledgement and terminal status, last remote VM write and finalizer removal.
+A proxy-only request delay is not evidence that a Controller transaction continued after timeout.
+An existing user-selected Kind dev-full environment has AWX 24.6.1, KubeVirt, CDI and OSAC ready, but no API-server audit flags were observed.
+No live fault injection has run. Do not create a new local AAP or alter/delete shared infrastructure without authorization.
+Obtain credentials through the deployment owner; this bundle includes no secrets or private local kubeconfig paths.
+
+If confirmed, evaluate a fix separately and inspect all shared-engine consumers before changing it.
+Retain the failing schedule as a regression and a definitive no-launch case for deletion liveness.
+Do not weaken the oracle, omit the failure, or extend the timeout as a safety claim without supporting guarantees.
+If the provider sequence is impossible or safely fenced, document the evidence and correct the model.
+Report verified behavior, assumptions, remaining uncertainty, affected consumers, exact checks and any proposed fix.
