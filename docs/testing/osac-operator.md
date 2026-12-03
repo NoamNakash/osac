@@ -48,6 +48,32 @@ progression are simulated. The baseline uses a ready tenant and disabled
 provider networking. It requires no Envtest assets, running services, or
 credentials. Envtest and deployed lifecycle suites cover their own boundaries.
 
+### Controlled AAP calls
+
+The congestion specs park the production reconciler at a modeled AAP launch.
+The test scheduler gives one worker a permit at a time and advances the fake
+clock to deliver responses and deadlines. Repeated deliveries for a suspended
+key coalesce. A timed-out caller can leave server work that runs after a
+controller restart. Additional executor specs cover tied deliveries, invalid
+histories, worker failure reporting, and cancellation and join.
+
+From `osac-operator/`, with local Go dependencies available:
+
+```bash
+go test ./internal/controller -run '^TestControllers$' -count=1 \
+  -args -ginkgo.label-filter=computeinstance-dst -ginkgo.fail-on-empty \
+  -ginkgo.focus='ComputeInstance DST congestion'
+```
+
+Use `-dst-seed=N` or `-dst-corpus` after the Ginkgo flags. Add `-race` before
+`-args` to check worker synchronization. The focused specs use fake Kubernetes
+and AAP adapters. They exercise scheduler control at the launch boundary. Controlled restarts
+use scheduler events while workers are suspended at a call or selected durable
+checkpoint. The provisioning restart case keeps the accepted job and resumes
+reconciliation from its persisted job ID.
+Controller-runtime queue behavior and live AAP transport require their own
+coverage.
+
 ### Persistence failures
 
 The simulation injects a rejection before commit, a competing resource
@@ -141,9 +167,9 @@ Run from `osac-operator/` with the Go toolchain and Git. Add
 
 The corpus replays each schedule and seed twice and compares the
 normalized outcome and virtual-time trace. The trial run selected
-44 specs, including 42 seeded scenarios (8,400 executions) and two
-fixed persistence-model checks. It took 28.6 seconds in Ginkgo and
-36.9 seconds wall time including Go invocation on the development host.
+50 specs, including 46 seeded scenarios (9,200 executions) and four
+fixed model checks. It took 29.5 seconds in Ginkgo and 31.5 seconds wall
+time including Go invocation on the development host.
 Wall time is reported outside the compared traces.
 
 To reproduce a saved failure, restore its source revision and any local

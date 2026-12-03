@@ -102,6 +102,7 @@ type dstSimulation struct {
 	persistence          *dstPersistence
 	target               *dstCluster
 	aap                  *dstAAP
+	transport            *dstTransport
 	reconciler           *ComputeInstanceReconciler
 	key                  client.ObjectKey
 	resources            []client.Object
@@ -172,9 +173,18 @@ func newDSTSimulation(ctx context.Context, scenario string, seed uint64, revisio
 }
 
 func (s *dstSimulation) startController() {
+	if s.transport != nil {
+		if err := s.transport.retire(); err != nil {
+			s.fail("%v", err)
+		}
+	}
 	s.controllerEpoch++
 	s.retryDelay = 0
-	engine := networktask.New(s.persistence, s.store, s.aap, networktask.Config{
+	var provider networktask.AAPClient = s.aap
+	if s.transport != nil {
+		provider = &dstControlledAAP{dstAAP: s.aap, transport: s.transport}
+	}
+	engine := networktask.New(s.persistence, s.store, provider, networktask.Config{
 		Organization: "dst", PollInterval: dstPoll,
 	}).WithClock(s.clock)
 	s.reconciler = &ComputeInstanceReconciler{
@@ -232,6 +242,11 @@ func (s *dstSimulation) runEvents(afterEvent func()) error {
 		afterEvent()
 		s.recordPhase()
 	}
+	if s.transport != nil {
+		if err := s.transport.checkDrained(); err != nil {
+			return err
+		}
+	}
 	if len(s.pendingFaults) != 0 {
 		return fmt.Errorf("event queue drained before faults ended: %v", s.outstandingFaults())
 	}
@@ -244,15 +259,38 @@ func (s *dstSimulation) reconcile() {
 			if stopped != dstControllerCrash {
 				panic(stopped)
 			}
-			s.record("controller crashed epoch=%d", s.controllerEpoch)
-			s.startController()
-			s.schedule(0, "reconcile after restart", s.reconcile)
+			s.restartController()
 		}
 	}()
 	epoch := s.controllerEpoch
-	result, err := s.reconciler.Reconcile(s.ctx, mcreconcile.Request{
+	req := mcreconcile.Request{
 		Request: reconcile.Request{NamespacedName: s.key}, ClusterName: mcmanager.LocalCluster,
-	})
+	}
+	if s.transport != nil {
+		if s.checkpoint != nil {
+			s.fail("controlled AAP calls require scheduler-owned interruptions")
+		}
+		reconciler := s.reconciler
+		err := s.transport.deliver(s.key.String(), func(ctx context.Context) func() {
+			result, err := reconciler.Reconcile(ctx, req)
+			return func() { s.reconcileFinished(epoch, result, err) }
+		})
+		if err != nil {
+			s.fail("%v", err)
+		}
+		return
+	}
+	result, err := s.reconciler.Reconcile(s.ctx, req)
+	s.reconcileFinished(epoch, result, err)
+}
+
+func (s *dstSimulation) restartController() {
+	s.record("controller crashed epoch=%d", s.controllerEpoch)
+	s.startController()
+	s.schedule(0, "reconcile after restart", s.reconcile)
+}
+
+func (s *dstSimulation) reconcileFinished(epoch int, result reconcile.Result, err error) {
 	s.record("requeueAfter=%s error=%v", result.RequeueAfter, err)
 	s.scheduleRequeue(result, err, func() {
 		if epoch == s.controllerEpoch {

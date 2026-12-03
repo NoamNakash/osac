@@ -53,7 +53,7 @@ type dstWriteFault struct {
 type dstPersistence struct {
 	client.Client
 	fault          *dstWriteFault
-	afterCommit    func(before, after *v1alpha1.ComputeInstance)
+	afterCommit    func(ctx context.Context, before, after *v1alpha1.ComputeInstance)
 	cachedInstance *v1alpha1.ComputeInstance
 	record         func(string, ...any)
 }
@@ -119,7 +119,7 @@ func (p *dstPersistence) write(ctx context.Context, obj client.Object, status bo
 	if fault == nil || fault.status != status || !fault.matches(ci) {
 		err := commit(obj)
 		if err == nil && p.afterCommit != nil {
-			p.afterCommit(current, ci)
+			p.afterCommit(ctx, current, ci)
 		}
 		return err
 	}

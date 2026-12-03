@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"strconv"
 	"time"
 
@@ -28,32 +29,39 @@ import (
 )
 
 func (s *dstSimulation) enableDurableCheckpoints() {
-	s.persistence.afterCommit = func(before, after *v1alpha1.ComputeInstance) {
+	s.persistence.afterCommit = func(ctx context.Context, before, after *v1alpha1.ComputeInstance) {
+		report := func(point dstCheckpoint) {
+			if s.transport != nil {
+				s.transport.checkpoint(ctx, point)
+				return
+			}
+			s.atCheckpoint(point)
+		}
 		beforeFinalizer := controllerutil.ContainsFinalizer(before, osacComputeInstanceFinalizer)
 		afterFinalizer := controllerutil.ContainsFinalizer(after, osacComputeInstanceFinalizer)
 		switch {
 		case !beforeFinalizer && afterFinalizer:
-			s.atCheckpoint(dstFinalizedCreate)
+			report(dstFinalizedCreate)
 		case beforeFinalizer && !afterFinalizer:
-			s.atCheckpoint(dstFinalizedDelete)
+			report(dstFinalizedDelete)
 		}
 		reportJobCheckpoint := func(task string, reserved, identified, succeeded dstCheckpoint) {
 			oldJob, newJob := dstJob(before, task), dstJob(after, task)
 			switch {
 			case newJob == nil:
 			case oldJob == nil && newJob.State == v1alpha1.NetworkJobStateRunning && newJob.JobID == "":
-				s.atCheckpoint(reserved)
+				report(reserved)
 			case oldJob != nil && oldJob.JobID == "" && newJob.JobID != "":
-				s.atCheckpoint(identified)
+				report(identified)
 			case oldJob != nil && oldJob.State != v1alpha1.NetworkJobStateSucceeded && newJob.State == v1alpha1.NetworkJobStateSucceeded:
-				s.atCheckpoint(succeeded)
+				report(succeeded)
 			}
 		}
 		reportJobCheckpoint(computeInstanceProvisionTask, dstProvisionReserved, dstProvisionIdentified, dstProvisionSucceeded)
 		reportJobCheckpoint(computeInstanceDeprovisionTask, dstDeprovisionReserved, dstDeprovisionIdentified, dstDeprovisionSucceeded)
 		if !before.IsStatusConditionTrue(v1alpha1.ComputeInstanceConditionReady) &&
 			after.IsStatusConditionTrue(v1alpha1.ComputeInstanceConditionReady) {
-			s.atCheckpoint(dstReadyWritten)
+			report(dstReadyWritten)
 		}
 	}
 }
