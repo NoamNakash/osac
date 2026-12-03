@@ -105,6 +105,12 @@ func TestControllers(t *testing.T) {
 		AfterSuite(stopControllerEnvtest)
 	}
 
+	if *dstDiagnoseLateCommit {
+		describeDSTLateCommitDiagnostic()
+	}
+	if *dstDiagnoseCleanupRace {
+		describeDSTCleanupBoundaryDiagnostic()
+	}
 	RunSpecs(t, "Controller Suite")
 }
 

@@ -18,6 +18,8 @@ package controller
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -96,6 +98,10 @@ func (s *dstSimulation) checkOwnership(ci *v1alpha1.ComputeInstance) error {
 		}
 	}
 
+	if err := s.checkPendingLaunchOwnership(ci); err != nil {
+		return err
+	}
+
 	for _, accepted := range s.evidence.accepted {
 		if !accepted.creates || s.evidence.settled[accepted.id] {
 			continue
@@ -146,6 +152,17 @@ func (s *dstSimulation) checkOwnership(ci *v1alpha1.ComputeInstance) error {
 	}
 	if len(activeResources) != 0 {
 		return dstViolationf(dstModelViolation, "cleanup accounting contains resources with no corresponding provider receipts")
+	}
+	return nil
+}
+
+func (s *dstSimulation) checkPendingLaunchOwnership(ci *v1alpha1.ComputeInstance) error {
+	for _, id := range slices.Sorted(maps.Keys(s.aap.launchRequests)) {
+		request := s.aap.launchRequests[id]
+		if (request.stage == dstLaunchReceived || request.stage == dstLaunchQueued || request.stage == dstLaunchProcessing) && !dstOwnerHasFinalizer(ci, request.owner) {
+			return dstViolationf(dstLifecycleViolation, "cleanup finalizer removed with received provisioning intent: call=%d stage=%s owner=%s uid=%s",
+				request.id, request.stage, request.owner.apiID, request.owner.uid)
+		}
 	}
 	return nil
 }

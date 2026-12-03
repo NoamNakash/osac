@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math/rand/v2"
@@ -82,9 +83,10 @@ func (c dstCluster) GetClient() client.Client    { return c.cached }
 func (c dstCluster) GetAPIReader() client.Reader { return c.authoritative }
 
 type dstEvent struct {
-	at   time.Time
-	name string
-	run  func()
+	at    time.Time
+	order int
+	name  string
+	run   func()
 }
 
 type dstSimulation struct {
@@ -207,7 +209,11 @@ func (s *dstSimulation) fail(format string, args ...any) {
 }
 
 func (s *dstSimulation) schedule(delay time.Duration, name string, run func()) {
-	s.events = append(s.events, dstEvent{at: s.clock.Now().Add(delay), name: name, run: run})
+	s.scheduleOrdered(delay, 0, name, run)
+}
+
+func (s *dstSimulation) scheduleOrdered(delay time.Duration, order int, name string, run func()) {
+	s.events = append(s.events, dstEvent{at: s.clock.Now().Add(delay), order: order, name: name, run: run})
 }
 
 func (s *dstSimulation) drain(afterEvent func()) {
@@ -220,7 +226,12 @@ func (s *dstSimulation) drain(afterEvent func()) {
 func (s *dstSimulation) runEvents(afterEvent func()) error {
 	s.recordPhase()
 	for len(s.events) > 0 {
-		slices.SortStableFunc(s.events, func(a, b dstEvent) int { return a.at.Compare(b.at) })
+		slices.SortStableFunc(s.events, func(a, b dstEvent) int {
+			if byTime := a.at.Compare(b.at); byTime != 0 {
+				return byTime
+			}
+			return cmp.Compare(a.order, b.order)
+		})
 		if s.eventsRun >= s.budget.maxEvents {
 			return s.budgetFailure("event limit")
 		}
@@ -228,7 +239,7 @@ func (s *dstSimulation) runEvents(afterEvent func()) error {
 			return s.budgetFailure("virtual time limit")
 		}
 		tied := 1
-		for tied < len(s.events) && s.events[tied].at.Equal(s.events[0].at) {
+		for tied < len(s.events) && s.events[tied].at.Equal(s.events[0].at) && s.events[tied].order == s.events[0].order {
 			tied++
 		}
 		i := s.rng.IntN(tied)

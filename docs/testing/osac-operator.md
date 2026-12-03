@@ -74,6 +74,66 @@ reconciliation from its persisted job ID.
 Controller-runtime queue behavior and live AAP transport require their own
 coverage.
 
+### Staged launch outcomes
+
+The staged AAP adapter records receipt, queueing, processing, commit or
+rollback, and the saved launch response. A deadline settles only the caller.
+The before, exact-tie, and after schedules use one-millisecond offsets. The
+discovery schedules measure from the replacement engine's first successful
+empty lookup for the attempt. An exact tie exercises both orders explicitly.
+
+The passing standalone label includes delayed pre-commit processing,
+post-commit response loss with prompt lookup, authoritative rollback,
+never-submitted launch, and ignored-label and discovery-error controls. The
+recorded AWX experiment showed late commit after a timeout, and a separate
+experiment found the committed job promptly after response loss. The local
+model uses fake Kubernetes and AAP. In the staged profile, provisioning
+becomes successful when its modeled resource effects occur. The original
+synchronous profile retains its earlier success timing for cleanup-race
+coverage. These checks require Go dependencies and run from
+`osac-operator/`.
+
+```bash
+go test ./internal/controller -run '^TestControllers$' -count=1 \
+  -args -ginkgo.label-filter=computeinstance-dst -ginkgo.fail-on-empty \
+  -ginkgo.focus='ComputeInstance DST congestion launch stages' -dst-corpus
+```
+
+The OSAC-8557 diagnostic holds a received launch beyond the discovery
+boundary. Invoke it explicitly from `osac-operator/`.
+
+```bash
+go test ./internal/controller -run '^TestControllers$' -count=1 \
+  -args -ginkgo.label-filter=computeinstance-dst -ginkgo.fail-on-empty \
+  -ginkgo.focus='ComputeInstance DST congestion OSAC-8557' \
+  -dst-osac-8557 -dst-seed=1
+```
+
+On the current baseline it exits nonzero with
+`lifecycle invariant: cleanup finalizer removed with received provisioning intent`.
+The pending server transaction can still commit after finalizer removal.
+A provider-model error, worker watchdog, or empty spec selection produces
+a separate failure marker.
+
+The passing discovery tie schedules use an immediate modeled deprovision
+reply. With a one-second reply delay, seed 2 lets the late provision
+effect run before the next cleanup poll, after deprovision captured its
+targets. Replay that modeled non-convergence separately:
+
+```bash
+go test ./internal/controller -run '^TestControllers$' -count=1 \
+  -args -ginkgo.label-filter=computeinstance-dst -ginkgo.fail-on-empty \
+  -ginkgo.focus='ComputeInstance DST congestion cleanup boundary diagnostic' \
+  -dst-cleanup-boundary-race -dst-seed=2
+```
+
+The trace records `lifecycle diagnostic: cleanup completed before late
+provision effects`, then the replay fails its event budget with five owned
+resources and a retained finalizer. The fake captures removal targets at
+job acceptance. The [default VM delete tasks](../../osac-aap/collections/ansible_collections/osac/templates/roles/ocp_virt_vm/tasks/delete_resources.yaml)
+delete resources by name when each task executes. The diagnostic
+establishes a candidate under the fake's ordering and target selection.
+
 ### Persistence failures
 
 The simulation injects a rejection before commit, a competing resource
@@ -167,8 +227,8 @@ Run from `osac-operator/` with the Go toolchain and Git. Add
 
 The corpus replays each schedule and seed twice and compares the
 normalized outcome and virtual-time trace. The trial run selected
-50 specs, including 46 seeded scenarios (9,200 executions) and four
-fixed model checks. It took 29.5 seconds in Ginkgo and 31.5 seconds wall
+66 specs, including 62 seeded scenarios (12,400 executions) and four
+fixed model checks. It took 42.0 seconds in Ginkgo and 44.0 seconds wall
 time including Go invocation on the development host.
 Wall time is reported outside the compared traces.
 

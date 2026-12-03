@@ -54,6 +54,7 @@ type dstOperation struct {
 	owner     dstOwner
 	visibleAt time.Time
 	canCreate bool
+	staged    *dstLaunchRequest
 }
 
 type dstAAP struct {
@@ -61,6 +62,11 @@ type dstAAP struct {
 	sim *dstSimulation
 	// This ledger retains provider work even when job discovery cannot see it.
 	operations            map[int]*dstOperation
+	launchRequests        map[int]*dstLaunchRequest
+	stagedJobs            map[int]*dstLaunchRequest
+	discover              func(label string, jobs []aap.Job, err error)
+	discoveryControl      string
+	discoveryError        error
 	loseProvisionResponse bool
 	hideProvisionFor      time.Duration
 	failDiscovery         int
@@ -78,6 +84,10 @@ func (s *dstSimulation) atCheckpoint(checkpoint dstCheckpoint) {
 }
 
 func (a *dstAAP) LaunchJobTemplate(ctx context.Context, req aap.LaunchJobTemplateRequest) (*aap.LaunchJobTemplateResponse, error) {
+	return a.launch(ctx, req, nil)
+}
+
+func (a *dstAAP) launch(ctx context.Context, req aap.LaunchJobTemplateRequest, staged *dstLaunchRequest) (*aap.LaunchJobTemplateResponse, error) {
 	resp, err := a.wlFakeAAP.LaunchJobTemplate(ctx, req)
 	if err != nil {
 		return nil, err
@@ -98,7 +108,7 @@ func (a *dstAAP) LaunchJobTemplate(ctx context.Context, req aap.LaunchJobTemplat
 	if owner != a.sim.owner || network["namespace"] != dstNamespace {
 		a.sim.fail("lifecycle invariant: job %d changed resource ownership: owner=%+v namespace=%v", job.id, owner, network["namespace"])
 	}
-	op := &dstOperation{launch: job, owner: owner, visibleAt: a.sim.clock.Now()}
+	op := &dstOperation{launch: job, owner: owner, visibleAt: a.sim.clock.Now(), staged: staged}
 	a.sim.evidence.accepted = append(a.sim.evidence.accepted, dstAcceptedOperation{
 		id: job.id, owner: owner, creates: job.template == dstProvision,
 	})
@@ -128,12 +138,20 @@ func (a *dstAAP) LaunchJobTemplate(ctx context.Context, req aap.LaunchJobTemplat
 	return resp, nil
 }
 
-func (a *dstAAP) ListJobsByLabel(ctx context.Context, label string) ([]aap.Job, error) {
+func (a *dstAAP) ListJobsByLabel(ctx context.Context, label string) (visible []aap.Job, err error) {
+	if a.discover != nil {
+		defer func() { a.discover(label, visible, err) }()
+	}
+	if a.discoveryError != nil {
+		err := a.discoveryError
+		a.discoveryError = nil
+		a.sim.record("control=%s label=%s error=%v", a.discoveryControl, label, err)
+		return nil, err
+	}
 	jobs, err := a.wlFakeAAP.ListJobsByLabel(ctx, label)
 	if err != nil {
 		return nil, err
 	}
-	var visible []aap.Job
 	for _, job := range jobs {
 		op := a.operations[job.ID]
 		if op.launch.template == dstProvision && a.failDiscovery > 0 {
@@ -189,10 +207,15 @@ func (a *dstAAP) scheduleProvision(op *dstOperation) {
 	createAfter := 3 * time.Second
 	if a.lateProvision {
 		createAfter = 35 * time.Second
-		s.schedule(0, "provision job starts", func() { a.setJobStatus(id, "running") })
+		s.schedule(0, "provision job starts", func() {
+			a.requireCommitted(op)
+			a.setJobStatus(id, "running")
+		})
 	} else {
 		s.schedule(time.Second, "provision job completes", func() {
-			if op.canCreate {
+			// The synchronous pilot publishes success early to exercise
+			// cleanup races. Staged jobs report success with their effects.
+			if op.canCreate && op.staged == nil {
 				a.setJobStatus(id, "successful")
 			}
 		})
@@ -201,6 +224,7 @@ func (a *dstAAP) scheduleProvision(op *dstOperation) {
 		if !op.canCreate {
 			return
 		}
+		a.requireCommitted(op)
 		if len(s.resources) == 0 {
 			s.createResources(op.owner)
 		}

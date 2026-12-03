@@ -63,6 +63,9 @@ type dstCall struct {
 	worker     *dstWorker
 	server     func() dstCallResult
 	clientDone bool
+	clientAt   time.Time
+	clientErr  error
+	launch     *dstLaunchRequest
 }
 
 // Only the scheduler grants permits. It waits for a report from that worker
@@ -76,6 +79,7 @@ type dstTransport struct {
 	deadline      time.Duration
 	responseDelay time.Duration
 	crashAt       dstCheckpoint
+	launchPlan    *dstLaunchPlan
 }
 
 func newDSTTransport(s *dstSimulation) *dstTransport {
@@ -183,11 +187,15 @@ func (t *dstTransport) issue(call *dstCall) {
 	call.id = t.nextID
 	t.calls[call.id] = call
 	t.sim.record("call=%d key=%s epoch=%d issued and suspended", call.id, call.worker.key, call.worker.epoch)
-	t.sim.schedule(t.responseDelay, fmt.Sprintf("response call=%d", call.id), func() {
-		if err := t.respond(call.id); err != nil {
-			t.sim.fail("%v", err)
-		}
-	})
+	if call.launch != nil {
+		call.launch.issue(t, call)
+	} else {
+		t.sim.schedule(t.responseDelay, fmt.Sprintf("response call=%d", call.id), func() {
+			if err := t.respond(call.id); err != nil {
+				t.sim.fail("%v", err)
+			}
+		})
+	}
 	t.sim.schedule(t.deadline, fmt.Sprintf("deadline call=%d", call.id), func() {
 		if !call.clientDone && call.worker.epoch == t.sim.controllerEpoch {
 			if err := t.complete(call.id, dstCallResult{err: context.DeadlineExceeded}); err != nil {
@@ -207,11 +215,15 @@ func (t *dstTransport) respond(id int) error {
 	}
 	result := call.server()
 	call.server = nil
+	return t.deliverResponse(call, result)
+}
+
+func (t *dstTransport) deliverResponse(call *dstCall, result dstCallResult) error {
 	if call.clientDone || call.worker.epoch != t.sim.controllerEpoch {
-		t.sim.record("call=%d late response dropped", id)
+		t.sim.record("call=%d late response dropped", call.id)
 		return nil
 	}
-	return t.complete(id, result)
+	return t.complete(call.id, result)
 }
 
 func (t *dstTransport) complete(id int, result dstCallResult) error {
@@ -226,6 +238,8 @@ func (t *dstTransport) complete(id int, result dstCallResult) error {
 		return fmt.Errorf("duplicate client completion call=%d", id)
 	}
 	call.clientDone = true
+	call.clientAt = t.sim.clock.Now()
+	call.clientErr = result.err
 	t.sim.record("call=%d epoch=%d resumed error=%v", id, call.worker.epoch, result.err)
 	return t.step(call.worker, result)
 }
@@ -265,7 +279,8 @@ func (t *dstTransport) checkDrained() error {
 		return fmt.Errorf("event queue drained with active workers: %v", slices.Sorted(maps.Keys(t.workers)))
 	}
 	for _, id := range slices.Sorted(maps.Keys(t.calls)) {
-		if t.calls[id].server != nil {
+		call := t.calls[id]
+		if call.server != nil || (call.launch != nil && !call.launch.finished()) {
 			return fmt.Errorf("event queue drained with pending server work call=%d", id)
 		}
 	}
@@ -278,6 +293,12 @@ type dstControlledAAP struct {
 }
 
 func (a *dstControlledAAP) LaunchJobTemplate(ctx context.Context, req aap.LaunchJobTemplateRequest) (*aap.LaunchJobTemplateResponse, error) {
+	if a.transport.launchPlan != nil && req.TemplateName == dstProvision {
+		result := a.transport.suspend(ctx, &dstCall{launch: &dstLaunchRequest{
+			request: req, plan: *a.transport.launchPlan,
+		}})
+		return result.response, result.err
+	}
 	result := a.transport.call(ctx, func() dstCallResult {
 		response, err := a.dstAAP.LaunchJobTemplate(a.sim.ctx, req)
 		return dstCallResult{response: response, err: err}
@@ -297,8 +318,13 @@ func (t *dstTransport) checkpoint(ctx context.Context, point dstCheckpoint) {
 }
 
 func (t *dstTransport) call(ctx context.Context, server func() dstCallResult) dstCallResult {
+	return t.suspend(ctx, &dstCall{server: server})
+}
+
+func (t *dstTransport) suspend(ctx context.Context, call *dstCall) dstCallResult {
 	w := ctx.Value(dstWorkerKey{}).(*dstWorker)
-	w.report <- dstWorkerReport{call: &dstCall{worker: w, server: server}}
+	call.worker = w
+	w.report <- dstWorkerReport{call: call}
 	return w.wait(ctx)
 }
 
