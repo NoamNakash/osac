@@ -80,6 +80,8 @@ type dstAAP struct {
 	cancelRequests        []string
 	missedDiscoveries     int
 	failedDiscoveries     int
+	// Optional delay between late provisioning effects and terminal status.
+	provisionSettlementLag time.Duration
 }
 
 func (s *dstSimulation) atCheckpoint(checkpoint dstCheckpoint) {
@@ -233,11 +235,21 @@ func (a *dstAAP) scheduleProvision(op *dstOperation) {
 		if len(s.resources) == 0 {
 			s.createResources(op.owner)
 		}
-		s.evidence.settled[op.launch.id] = true
-		op.canCreate = false
-		a.setJobStatus(id, "successful")
-		s.record("provision terminal job=%s owner=%s", id, op.owner.apiID)
-		s.schedule(0, "VM ready observation", s.reconcile)
+		settle := func() {
+			if !op.canCreate {
+				return
+			}
+			s.evidence.settled[op.launch.id] = true
+			op.canCreate = false
+			a.setJobStatus(id, "successful")
+			s.record("provision terminal job=%s owner=%s", id, op.owner.apiID)
+			s.schedule(0, "VM ready observation", s.reconcile)
+		}
+		if a.provisionSettlementLag > 0 {
+			s.schedule(a.provisionSettlementLag, "provision job becomes terminal", settle)
+		} else {
+			settle()
+		}
 	})
 }
 

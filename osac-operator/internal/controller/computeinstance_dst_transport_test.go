@@ -55,17 +55,38 @@ type dstWorker struct {
 
 type dstCallResult struct {
 	response *aap.LaunchJobTemplateResponse
+	job      *aap.Job
+	jobs     []aap.Job
 	err      error
 }
 
+type dstEndpoint string
+
+const (
+	dstLaunchEndpoint dstEndpoint = "launch"
+	dstGet            dstEndpoint = "get"
+	dstList           dstEndpoint = "list"
+	dstCancel         dstEndpoint = "cancel"
+)
+
+type dstEndpointPlan struct {
+	processAfter time.Duration
+	replyAfter   time.Duration
+	err          error
+}
+
 type dstCall struct {
-	id         int
-	worker     *dstWorker
-	server     func() dstCallResult
-	clientDone bool
-	clientAt   time.Time
-	clientErr  error
-	launch     *dstLaunchRequest
+	id          int
+	worker      *dstWorker
+	server      func() dstCallResult
+	clientDone  bool
+	clientAt    time.Time
+	clientErr   error
+	launch      *dstLaunchRequest
+	endpoint    dstEndpoint
+	target      string
+	processedAt time.Time
+	snapshot    dstCallResult
 }
 
 // Only the scheduler grants permits. It waits for a report from that worker
@@ -80,6 +101,7 @@ type dstTransport struct {
 	responseDelay time.Duration
 	crashAt       dstCheckpoint
 	launchPlan    *dstLaunchPlan
+	endpoints     map[dstEndpoint]dstEndpointPlan
 }
 
 func newDSTTransport(s *dstSimulation) *dstTransport {
@@ -189,6 +211,8 @@ func (t *dstTransport) issue(call *dstCall) {
 	t.sim.record("call=%d key=%s epoch=%d issued and suspended", call.id, call.worker.key, call.worker.epoch)
 	if call.launch != nil {
 		call.launch.issue(t, call)
+	} else if call.endpoint != "" {
+		t.issueEndpoint(call)
 	} else {
 		t.sim.schedule(t.responseDelay, fmt.Sprintf("response call=%d", call.id), func() {
 			if err := t.respond(call.id); err != nil {
@@ -202,6 +226,37 @@ func (t *dstTransport) issue(call *dstCall) {
 				t.sim.fail("%v", err)
 			}
 		}
+	})
+}
+
+// Processing snapshots provider state independently of the caller's deadline
+// and epoch. Only response delivery can resume the suspended worker.
+func (t *dstTransport) issueEndpoint(call *dstCall) {
+	plan := t.endpoints[call.endpoint]
+	s := t.sim
+	s.record("call=%d endpoint=%s target=%s queued", call.id, call.endpoint, call.target)
+	s.schedule(plan.processAfter, fmt.Sprintf("process %s call=%d", call.endpoint, call.id), func() {
+		call.processedAt = s.clock.Now()
+		if err := t.endpoints[call.endpoint].err; err != nil {
+			call.snapshot.err = err
+		} else {
+			call.snapshot = call.server()
+		}
+		if job := call.snapshot.job; job != nil {
+			s.record("call=%d get snapshot job=%d status=%s", call.id, job.ID, job.Status)
+		}
+		for _, job := range call.snapshot.jobs {
+			s.record("call=%d list snapshot job=%d status=%s", call.id, job.ID, job.Status)
+		}
+		s.record("call=%d endpoint=%s processed results=%d error=%v", call.id, call.endpoint, len(call.snapshot.jobs), call.snapshot.err)
+		s.schedule(plan.replyAfter, fmt.Sprintf("deliver %s call=%d", call.endpoint, call.id), func() {
+			// The pending server callback marks the unreleased response
+			// until delivery, even after provider work has completed.
+			call.server = nil
+			if err := t.deliverResponse(call, call.snapshot); err != nil {
+				s.fail("%v", err)
+			}
+		})
 	})
 }
 
@@ -304,6 +359,38 @@ func (a *dstControlledAAP) LaunchJobTemplate(ctx context.Context, req aap.Launch
 		return dstCallResult{response: response, err: err}
 	})
 	return result.response, result.err
+}
+
+func (a *dstControlledAAP) GetJob(ctx context.Context, id string) (*aap.Job, error) {
+	if _, controlled := a.transport.endpoints[dstGet]; !controlled {
+		return a.dstAAP.GetJob(ctx, id)
+	}
+	result := a.transport.suspend(ctx, &dstCall{endpoint: dstGet, target: id, server: func() dstCallResult {
+		job, err := a.dstAAP.GetJob(a.sim.ctx, id)
+		return dstCallResult{job: job, err: err}
+	}})
+	return result.job, result.err
+}
+
+func (a *dstControlledAAP) ListJobsByLabel(ctx context.Context, label string) ([]aap.Job, error) {
+	if _, controlled := a.transport.endpoints[dstList]; !controlled {
+		return a.dstAAP.ListJobsByLabel(ctx, label)
+	}
+	result := a.transport.suspend(ctx, &dstCall{endpoint: dstList, target: label, server: func() dstCallResult {
+		jobs, err := a.dstAAP.ListJobsByLabel(a.sim.ctx, label)
+		return dstCallResult{jobs: jobs, err: err}
+	}})
+	return result.jobs, result.err
+}
+
+func (a *dstControlledAAP) CancelJob(ctx context.Context, id string) error {
+	if _, controlled := a.transport.endpoints[dstCancel]; !controlled {
+		return a.dstAAP.CancelJob(ctx, id)
+	}
+	result := a.transport.suspend(ctx, &dstCall{endpoint: dstCancel, target: id, server: func() dstCallResult {
+		return dstCallResult{err: a.dstAAP.CancelJob(a.sim.ctx, id)}
+	}})
+	return result.err
 }
 
 func (t *dstTransport) checkpoint(ctx context.Context, point dstCheckpoint) {
