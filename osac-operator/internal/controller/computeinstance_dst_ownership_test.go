@@ -96,7 +96,7 @@ func dstSentinelMeta(name string, uid types.UID) metav1.ObjectMeta {
 	}
 }
 
-func (s *dstSimulation) checkOwnership(ci *v1alpha1.ComputeInstance) error {
+func (s *dstSimulation) checkOwnership(_ *v1alpha1.ComputeInstance) error {
 	for _, sentinel := range s.evidence.sentinels {
 		current := sentinel.DeepCopyObject().(client.Object)
 		key := client.ObjectKeyFromObject(sentinel)
@@ -109,7 +109,7 @@ func (s *dstSimulation) checkOwnership(ci *v1alpha1.ComputeInstance) error {
 		}
 	}
 
-	if err := s.checkPendingLaunchOwnership(ci); err != nil {
+	if err := s.checkPendingLaunchOwnership(); err != nil {
 		return err
 	}
 
@@ -121,14 +121,15 @@ func (s *dstSimulation) checkOwnership(ci *v1alpha1.ComputeInstance) error {
 		if active == nil || !active.canCreate || active.owner != accepted.owner {
 			return dstViolationf(dstModelViolation, "accepted create-capable job missing from provider accounting: %d", accepted.id)
 		}
-		if !dstOwnerHasFinalizer(ci, accepted.owner) {
+		if !dstOwnerHasFinalizer(s.actorInstance(accepted.owner), accepted.owner) {
 			return dstViolationf(dstLifecycleViolation, "cleanup finalizer removed with live provisioning or resources: job=%d owner=%s uid=%s",
 				accepted.id, accepted.owner.apiID, accepted.owner.uid)
 		}
 	}
 
-	activeResources := make(map[types.UID]bool, len(s.resources))
-	for _, resource := range s.resources {
+	allResources := s.allActorResources()
+	activeResources := make(map[types.UID]bool, len(allResources))
+	for _, resource := range allResources {
 		activeResources[resource.GetUID()] = true
 	}
 	for _, receipt := range s.evidence.created {
@@ -155,7 +156,7 @@ func (s *dstSimulation) checkOwnership(ci *v1alpha1.ComputeInstance) error {
 			return dstViolationf(dstModelViolation, "live provider resource missing from cleanup accounting: %T %s uid=%s",
 				receipt.object, key, receipt.object.GetUID())
 		}
-		if !dstOwnerHasFinalizer(ci, receipt.owner) {
+		if !dstOwnerHasFinalizer(s.actorInstance(receipt.owner), receipt.owner) {
 			return dstViolationf(dstLifecycleViolation, "cleanup finalizer removed with live provisioning or resources: %T %s uid=%s owner=%s",
 				receipt.object, key, receipt.object.GetUID(), receipt.owner.apiID)
 		}
@@ -167,9 +168,18 @@ func (s *dstSimulation) checkOwnership(ci *v1alpha1.ComputeInstance) error {
 	return nil
 }
 
-func (s *dstSimulation) checkPendingLaunchOwnership(ci *v1alpha1.ComputeInstance) error {
+func (s *dstSimulation) actorInstance(owner dstOwner) *v1alpha1.ComputeInstance {
+	actor := s.actorForOwner(owner)
+	ci := &v1alpha1.ComputeInstance{}
+	if err := s.store.Get(s.ctx, actor.key, ci); err != nil {
+		return nil
+	}
+	return ci
+}
+
+func (s *dstSimulation) checkPendingLaunchOwnership() error {
 	for _, receipt := range s.pendingLaunchReceipts() {
-		if !dstOwnerHasFinalizer(ci, receipt.owner) {
+		if !dstOwnerHasFinalizer(s.actorInstance(receipt.owner), receipt.owner) {
 			return dstViolationf(dstLifecycleViolation, "cleanup finalizer removed with received provisioning intent: call=%d stage=%s owner=%s uid=%s",
 				receipt.id, receipt.stage, receipt.owner.apiID, receipt.owner.uid)
 		}

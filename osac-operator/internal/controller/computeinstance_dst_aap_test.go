@@ -57,7 +57,9 @@ const (
 type dstOperation struct {
 	launch    wlLaunch
 	owner     dstOwner
+	actor     *dstActor
 	visibleAt time.Time
+	settledAt time.Time
 	canCreate bool
 	staged    *dstLaunchRequest
 }
@@ -82,6 +84,7 @@ type dstAAP struct {
 	failedDiscoveries     int
 	// Optional delay between late provisioning effects and terminal status.
 	provisionSettlementLag time.Duration
+	provisionDelays        map[dstOwner]time.Duration
 }
 
 func (s *dstSimulation) atCheckpoint(checkpoint dstCheckpoint) {
@@ -112,10 +115,11 @@ func (a *dstAAP) launch(ctx context.Context, req aap.LaunchJobTemplateRequest, s
 	uid, _ := metadata["uid"].(string)
 	tenant, _ := annotations[osacTenantKey].(string)
 	owner := dstOwner{apiID: apiID, uid: types.UID(uid), tenant: tenant}
-	if owner != a.sim.owner || network["namespace"] != dstNamespace {
+	actor := a.sim.actorForOwner(owner)
+	if network["namespace"] != actor.resourceNS {
 		a.sim.fail("lifecycle invariant: job %d changed resource ownership: owner=%+v namespace=%v", job.id, owner, network["namespace"])
 	}
-	op := &dstOperation{launch: job, owner: owner, visibleAt: a.sim.clock.Now(), staged: staged}
+	op := &dstOperation{launch: job, owner: owner, actor: actor, visibleAt: a.sim.clock.Now(), staged: staged}
 	a.sim.evidence.accepted = append(a.sim.evidence.accepted, dstAcceptedOperation{
 		id: job.id, owner: owner, creates: job.template == dstProvision,
 	})
@@ -123,7 +127,9 @@ func (a *dstAAP) launch(ctx context.Context, req aap.LaunchJobTemplateRequest, s
 	a.sim.record("job=%d template=%s label=%s owner=%s accepted", job.id, job.template, job.label, op.owner.apiID)
 	switch job.template {
 	case dstProvision:
-		a.sim.provisionAccepted = true
+		if actor.owner == a.sim.owner {
+			a.sim.provisionAccepted = true
+		}
 		op.canCreate = true
 		op.visibleAt = op.visibleAt.Add(a.hideProvisionFor)
 		a.scheduleProvision(op)
@@ -134,7 +140,7 @@ func (a *dstAAP) launch(ctx context.Context, req aap.LaunchJobTemplateRequest, s
 			return nil, errors.New("simulated response lost after provider accepts launch")
 		}
 	case dstDeprovision:
-		if a.lateProvision && a.canStillCreate() {
+		if a.lateProvision && a.canStillCreateFor(owner) {
 			a.sim.fail("deprovision started while an accepted provision could still create resources")
 		}
 		a.scheduleDeprovision(op)
@@ -208,10 +214,22 @@ func (a *dstAAP) canStillCreate() bool {
 	return false
 }
 
+func (a *dstAAP) canStillCreateFor(owner dstOwner) bool {
+	for _, op := range a.operations {
+		if op.owner == owner && op.canCreate {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *dstAAP) scheduleProvision(op *dstOperation) {
 	s := a.sim
 	id := strconv.Itoa(op.launch.id)
 	createAfter := 3 * time.Second
+	if delay, ok := a.provisionDelays[op.owner]; ok {
+		createAfter = delay
+	}
 	if a.lateProvision {
 		createAfter = 35 * time.Second
 		s.schedule(0, "provision job starts", func() {
@@ -232,8 +250,8 @@ func (a *dstAAP) scheduleProvision(op *dstOperation) {
 			return
 		}
 		a.requireCommitted(op)
-		if len(s.resources) == 0 {
-			s.createResources(op.owner)
+		if len(op.actor.resources) == 0 {
+			s.createResourcesFor(op.actor)
 		}
 		settle := func() {
 			if !op.canCreate {
@@ -241,9 +259,14 @@ func (a *dstAAP) scheduleProvision(op *dstOperation) {
 			}
 			s.evidence.settled[op.launch.id] = true
 			op.canCreate = false
+			op.settledAt = s.clock.Now()
 			a.setJobStatus(id, "successful")
 			s.record("provision terminal job=%s owner=%s", id, op.owner.apiID)
-			s.schedule(0, "VM ready observation", s.reconcile)
+			if s.transport == nil && op.actor == s.actors[s.key] {
+				s.schedule(0, "VM ready observation", s.reconcile)
+			} else {
+				s.schedule(0, "VM ready observation "+op.actor.key.String(), op.actor.reconcile)
+			}
 		}
 		if a.provisionSettlementLag > 0 {
 			s.schedule(a.provisionSettlementLag, "provision job becomes terminal", settle)
@@ -285,7 +308,7 @@ func (a *dstAAP) deletionTargets(op *dstOperation) []client.Object {
 	}
 	var targets []client.Object
 	for _, list := range lists {
-		if err := s.store.List(s.ctx, list, client.InNamespace(dstNamespace),
+		if err := s.store.List(s.ctx, list, client.InNamespace(op.actor.resourceNS),
 			client.MatchingLabels{computeInstanceIDVMLabel: op.owner.apiID}); err != nil {
 			s.fail("provider model: discover cleanup targets: %v", err)
 		}
@@ -326,6 +349,9 @@ func (a *dstAAP) removeOwnedResources(op *dstOperation, targets []client.Object)
 			s.fail("provider model: remove %T %s: %v", current, key, err)
 		}
 		s.evidence.removed[current.GetUID()] = true
-		s.resources = slices.DeleteFunc(s.resources, func(obj client.Object) bool { return obj.GetUID() == current.GetUID() })
+		op.actor.resources = slices.DeleteFunc(op.actor.resources, func(obj client.Object) bool { return obj.GetUID() == current.GetUID() })
+		if op.actor == s.actors[s.key] {
+			s.resources = op.actor.resources
+		}
 	}
 }

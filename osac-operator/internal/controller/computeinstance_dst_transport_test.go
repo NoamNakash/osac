@@ -45,6 +45,7 @@ type dstWorkerReport struct {
 
 type dstWorker struct {
 	key     string
+	owner   dstOwner
 	epoch   int
 	cancel  context.CancelFunc
 	permit  chan dstCallResult
@@ -93,15 +94,16 @@ type dstCall struct {
 // before touching simulator state or granting another permit. An issued call
 // parks the worker until the scheduler explicitly completes or cancels it.
 type dstTransport struct {
-	sim           *dstSimulation
-	workers       map[string]*dstWorker
-	calls         map[int]*dstCall
-	nextID        int
-	deadline      time.Duration
-	responseDelay time.Duration
-	crashAt       dstCheckpoint
-	launchPlan    *dstLaunchPlan
-	endpoints     map[dstEndpoint]dstEndpointPlan
+	sim            *dstSimulation
+	workers        map[string]*dstWorker
+	calls          map[int]*dstCall
+	nextID         int
+	deadline       time.Duration
+	responseDelay  time.Duration
+	crashAt        dstCheckpoint
+	launchPlan     *dstLaunchPlan
+	endpoints      map[dstEndpoint]dstEndpointPlan
+	responseDelays map[dstOwner]time.Duration
 }
 
 func newDSTTransport(s *dstSimulation) *dstTransport {
@@ -112,6 +114,10 @@ func newDSTTransport(s *dstSimulation) *dstTransport {
 }
 
 func (t *dstTransport) deliver(key string, run func(context.Context) func()) error {
+	return t.deliverActor(key, t.sim.owner, run)
+}
+
+func (t *dstTransport) deliverActor(key string, owner dstOwner, run func(context.Context) func()) error {
 	if worker := t.workers[key]; worker != nil {
 		worker.pending = run
 		t.sim.record("worker key=%s epoch=%d coalesced", key, worker.epoch)
@@ -120,7 +126,7 @@ func (t *dstTransport) deliver(key string, run func(context.Context) func()) err
 	t.sim.consumeTransition("worker start " + key)
 	ctx, cancel := context.WithCancel(t.sim.ctx)
 	worker := &dstWorker{
-		key: key, epoch: t.sim.controllerEpoch, cancel: cancel,
+		key: key, owner: owner, epoch: t.sim.controllerEpoch, cancel: cancel,
 		permit: make(chan dstCallResult, 1), report: make(chan dstWorkerReport, 1), done: make(chan struct{}),
 	}
 	t.workers[key] = worker
@@ -215,7 +221,11 @@ func (t *dstTransport) issue(call *dstCall) {
 	} else if call.endpoint != "" {
 		t.issueEndpoint(call)
 	} else {
-		t.sim.schedule(t.responseDelay, fmt.Sprintf("response call=%d", call.id), func() {
+		delay := t.responseDelay
+		if ownerDelay, ok := t.responseDelays[call.worker.owner]; ok {
+			delay = ownerDelay
+		}
+		t.sim.schedule(delay, fmt.Sprintf("response call=%d", call.id), func() {
 			if err := t.respond(call.id); err != nil {
 				t.sim.fail("%v", err)
 			}

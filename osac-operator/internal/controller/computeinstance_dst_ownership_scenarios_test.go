@@ -43,7 +43,11 @@ func (s *dstSimulation) expectViolation(kind dstViolationKind, message string) {
 
 func (s *dstSimulation) beginReplacement() {
 	GinkgoHelper()
+	actor := s.actors[s.key]
+	delete(s.actorsByOwner, actor.owner)
 	s.owner = dstOwner{apiID: "dst-replacement-api-id", uid: "dst-replacement-uid", tenant: dstTenant}
+	actor.owner = s.owner
+	s.actorsByOwner[actor.owner] = actor
 	replacement := &v1alpha1.ComputeInstance{ObjectMeta: metav1.ObjectMeta{
 		Namespace: s.key.Namespace, Name: s.key.Name, UID: s.owner.uid,
 		Labels:      map[string]string{osacComputeInstanceIDLabel: s.owner.apiID},

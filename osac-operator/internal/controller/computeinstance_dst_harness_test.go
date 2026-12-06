@@ -107,6 +107,7 @@ type dstSimulation struct {
 	target               *dstCluster
 	aap                  *dstAAP
 	transport            *dstTransport
+	engine               *networktask.Engine
 	reconciler           *ComputeInstanceReconciler
 	key                  client.ObjectKey
 	resources            []client.Object
@@ -114,11 +115,28 @@ type dstSimulation struct {
 	evidence             dstOwnershipEvidence
 	checkpoint           func(dstCheckpoint)
 	controllerEpoch      int
+	actors               map[client.ObjectKey]*dstActor
+	actorsByOwner        map[dstOwner]*dstActor
 	provisionAccepted    bool
 	ready                bool
 	deleted              bool
 	retryDelay           time.Duration
 	removeResourcesAfter time.Duration
+}
+
+// dstActor is one ComputeInstance controller lifecycle in a shared simulated
+// world. Actors share the simulation's store, clock, scheduler and AAP model.
+type dstActor struct {
+	sim        *dstSimulation
+	key        client.ObjectKey
+	owner      dstOwner
+	vmName     string
+	resourceNS string
+	reconciler *ComputeInstanceReconciler
+	resources  []client.Object
+	ready      bool
+	deleted    bool
+	retryDelay time.Duration
 }
 
 func newDSTSimulation(ctx context.Context, scenario string, seed uint64, revision string) *dstSimulation {
@@ -163,17 +181,144 @@ func newDSTSimulation(ctx context.Context, scenario string, seed uint64, revisio
 		store: store, persistence: persistence, target: target, aap: provider, key: client.ObjectKeyFromObject(ci),
 		owner:    dstOwner{apiID: dstAPIID, uid: ci.UID, tenant: dstTenant},
 		evidence: dstOwnershipEvidence{settled: make(map[int]bool), removed: make(map[types.UID]bool)},
+		actors:   make(map[client.ObjectKey]*dstActor), actorsByOwner: make(map[dstOwner]*dstActor),
 	}
 	sim.record("scenario=%s seed=%d revision=%s providerNetworking=false poll=%s maxEvents=%d maxVirtualTime=%s instance=%s uid=%s apiID=%s",
 		scenario, seed, revision, dstPoll, sim.budget.maxEvents, sim.budget.maxVirtualTime, sim.key, ci.UID, dstAPIID)
 	persistence.record = sim.record
 	provider.sim = sim
+	defaultActor := &dstActor{sim: sim, key: sim.key, owner: sim.owner, vmName: dstVMName, resourceNS: dstNamespace, reconciler: sim.reconciler}
+	sim.actors[sim.key], sim.actorsByOwner[sim.owner] = defaultActor, defaultActor
 	for _, sentinel := range sentinels {
 		Expect(store.Get(ctx, client.ObjectKeyFromObject(sentinel), sentinel)).To(Succeed())
 		sim.evidence.sentinels = append(sim.evidence.sentinels, sentinel)
 	}
 	sim.startController()
 	return sim
+}
+
+func (s *dstSimulation) addActor(key client.ObjectKey, tenant, targetNamespace, apiID string, uid types.UID, vmName string) *dstActor {
+	GinkgoHelper()
+	owner := dstOwner{apiID: apiID, uid: uid, tenant: tenant}
+	if _, exists := s.actors[key]; exists {
+		s.fail("duplicate actor key %s", key)
+	}
+	ci := &v1alpha1.ComputeInstance{ObjectMeta: metav1.ObjectMeta{
+		Namespace: key.Namespace, Name: key.Name, UID: uid,
+		Labels:      map[string]string{osacComputeInstanceIDLabel: apiID},
+		Annotations: map[string]string{osacTenantKey: tenant},
+	}}
+	if err := s.store.Create(s.ctx, ci); err != nil {
+		s.fail("create actor ComputeInstance %s: %v", key, err)
+	}
+	t := &v1alpha1.Tenant{}
+	err := s.store.Get(s.ctx, client.ObjectKey{Namespace: key.Namespace, Name: tenant}, t)
+	if apierrors.IsNotFound(err) {
+		t = &v1alpha1.Tenant{
+			ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: tenant},
+			Status:     v1alpha1.TenantStatus{Phase: v1alpha1.TenantPhaseReady, Namespace: targetNamespace},
+		}
+		t.SetStatusCondition(v1alpha1.TenantConditionClusterStorageReady, metav1.ConditionTrue, "Ready", "")
+		if err := s.store.Create(s.ctx, t); err != nil {
+			s.fail("create actor Tenant %s/%s: %v", key.Namespace, tenant, err)
+		}
+	} else if err != nil {
+		s.fail("read actor Tenant %s/%s: %v", key.Namespace, tenant, err)
+	} else if t.Status.Namespace != targetNamespace {
+		s.fail("actor tenant %s/%s target namespace mismatch", key.Namespace, tenant)
+	}
+	actor := &dstActor{sim: s, key: key, owner: owner, vmName: vmName, resourceNS: targetNamespace}
+	s.actors[key], s.actorsByOwner[owner] = actor, actor
+	s.startActorController(actor)
+	s.record("actor registered key=%s tenant=%s apiID=%s uid=%s targetNamespace=%s", key, tenant, apiID, uid, targetNamespace)
+	return actor
+}
+
+func (s *dstSimulation) startActorController(actor *dstActor) {
+	actor.reconciler = &ComputeInstanceReconciler{
+		Client: s.persistence, APIReader: s.store, Scheme: s.store.Scheme(), Recorder: events.NewFakeRecorder(100),
+		mgr: dstManager{target: s.target}, Engine: s.engine,
+		ProvisionTemplate: dstProvision, DeprovisionTemplate: dstDeprovision,
+		TenantNamespace: actor.key.Namespace, NetworkingNamespace: actor.key.Namespace,
+		StatusPollInterval: dstPoll, targetCluster: mcmanager.LocalCluster, now: s.clock.Now,
+	}
+}
+
+func (a *dstActor) reconcile() {
+	s := a.sim
+	epoch := s.controllerEpoch
+	req := mcreconcile.Request{Request: reconcile.Request{NamespacedName: a.key}, ClusterName: mcmanager.LocalCluster}
+	if s.transport == nil {
+		result, err := a.reconciler.Reconcile(s.ctx, req)
+		a.reconcileFinished(epoch, result, err)
+		return
+	}
+	if err := s.transport.deliverActor(a.key.String(), a.owner, func(ctx context.Context) func() {
+		result, err := a.reconciler.Reconcile(ctx, req)
+		return func() { a.reconcileFinished(epoch, result, err) }
+	}); err != nil {
+		s.fail("actor reconcile %s: %v", a.key, err)
+	}
+}
+
+func (a *dstActor) reconcileFinished(epoch int, result reconcile.Result, err error) {
+	s := a.sim
+	s.record("actor=%s requeueAfter=%s error=%v", a.key, result.RequeueAfter, err)
+	switch {
+	case err != nil:
+		if a.retryDelay == 0 {
+			a.retryDelay = time.Second
+		}
+		delay := a.retryDelay
+		a.retryDelay = min(2*a.retryDelay, 8*time.Second)
+		s.schedule(delay, "actor retry "+a.key.String(), func() {
+			if epoch == s.controllerEpoch {
+				a.reconcile()
+			}
+		})
+	default:
+		a.retryDelay = 0
+		if result.RequeueAfter > 0 {
+			s.schedule(result.RequeueAfter, "actor poll "+a.key.String(), func() {
+				if epoch == s.controllerEpoch {
+					a.reconcile()
+				}
+			})
+		}
+	}
+	ci := &v1alpha1.ComputeInstance{}
+	err = s.store.Get(s.ctx, a.key, ci)
+	a.deleted = apierrors.IsNotFound(err)
+	if err == nil {
+		a.ready = ci.IsStatusConditionTrue(v1alpha1.ComputeInstanceConditionReady)
+		s.record("actor state key=%s phase=%s ready=%t finalizer=%t jobs=%v resources=%d", a.key,
+			ci.Status.Phase, a.ready, controllerutil.ContainsFinalizer(ci, osacComputeInstanceFinalizer), ci.Status.Jobs, len(a.resources))
+	}
+	if err != nil && !a.deleted {
+		s.fail("observe actor %s: %v", a.key, err)
+	}
+	if ownershipErr := s.checkOwnership(ci); ownershipErr != nil {
+		s.fail("actor %s: %v", a.key, ownershipErr)
+	}
+}
+
+func (a *dstActor) delete() {
+	ci := &v1alpha1.ComputeInstance{}
+	if err := a.sim.store.Get(a.sim.ctx, a.key, ci); err != nil {
+		a.sim.fail("read actor before deletion %s: %v", a.key, err)
+	}
+	if err := a.sim.store.Delete(a.sim.ctx, ci); err != nil {
+		a.sim.fail("delete actor %s: %v", a.key, err)
+	}
+	a.sim.schedule(0, "actor deletion observation "+a.key.String(), a.reconcile)
+}
+
+func (s *dstSimulation) actorForOwner(owner dstOwner) *dstActor {
+	actor := s.actorsByOwner[owner]
+	if actor == nil {
+		s.fail("unknown actor owner %+v", owner)
+	}
+	return actor
 }
 
 func (s *dstSimulation) startController() {
@@ -188,14 +333,14 @@ func (s *dstSimulation) startController() {
 	if s.transport != nil {
 		provider = &dstControlledAAP{dstAAP: s.aap, transport: s.transport}
 	}
-	engine := networktask.New(s.persistence, s.store, provider, networktask.Config{
+	s.engine = networktask.New(s.persistence, s.store, provider, networktask.Config{
 		Organization: "dst", PollInterval: dstPoll,
 	}).WithClock(s.clock)
-	s.reconciler = &ComputeInstanceReconciler{
-		Client: s.persistence, APIReader: s.store, Scheme: s.store.Scheme(), Recorder: events.NewFakeRecorder(100),
-		mgr: dstManager{target: s.target}, Engine: engine, ProvisionTemplate: dstProvision, DeprovisionTemplate: dstDeprovision,
-		TenantNamespace: s.key.Namespace, NetworkingNamespace: s.key.Namespace,
-		StatusPollInterval: dstPoll, targetCluster: mcmanager.LocalCluster, now: s.clock.Now,
+	for _, actor := range s.actors {
+		s.startActorController(actor)
+	}
+	if actor := s.actors[s.key]; actor != nil {
+		s.reconciler = actor.reconciler
 	}
 }
 
@@ -351,31 +496,36 @@ func (s *dstSimulation) delete() {
 	s.schedule(0, "delete observation", s.reconcile)
 }
 
-func (s *dstSimulation) createResources(owner dstOwner) {
+func (s *dstSimulation) createResourcesFor(actor *dstActor) {
+	owner := actor.owner
+	resourcePrefix := ""
+	if actor.vmName != dstVMName {
+		resourcePrefix = actor.vmName + "-"
+	}
 	metadata := func(name string) metav1.ObjectMeta {
-		return metav1.ObjectMeta{Namespace: dstNamespace, Name: name, UID: types.UID(name + "-uid"),
-			Labels:      map[string]string{computeInstanceIDVMLabel: owner.apiID, osacComputeInstanceNameLabel: dstVMName},
+		return metav1.ObjectMeta{Namespace: actor.resourceNS, Name: name, UID: types.UID(name + "-uid"),
+			Labels:      map[string]string{computeInstanceIDVMLabel: owner.apiID, osacComputeInstanceNameLabel: actor.vmName},
 			Annotations: map[string]string{osacTenantKey: owner.tenant}}
 	}
 	dv := &unstructured.Unstructured{}
 	gv := dataVolumeListGVK.GroupVersion().WithKind("DataVolume")
 	dv.SetGroupVersionKind(gv)
-	dv.SetNamespace(dstNamespace)
-	dv.SetName("dst-disk")
+	dv.SetNamespace(actor.resourceNS)
+	dv.SetName(resourcePrefix + "dst-disk")
 	dv.SetUID("dst-disk-uid")
 	dv.SetLabels(metadata("dst-disk").Labels)
 	dv.SetAnnotations(metadata("dst-disk").Annotations)
-	s.resources = []client.Object{
-		&kubevirtv1.VirtualMachine{ObjectMeta: metadata(dstVMName), Status: kubevirtv1.VirtualMachineStatus{
+	actor.resources = []client.Object{
+		&kubevirtv1.VirtualMachine{ObjectMeta: metadata(actor.vmName), Status: kubevirtv1.VirtualMachineStatus{
 			PrintableStatus: kubevirtv1.VirtualMachineStatusRunning,
 			Conditions:      []kubevirtv1.VirtualMachineCondition{{Type: kubevirtv1.VirtualMachineReady, Status: corev1.ConditionTrue}},
 		}},
-		&kubevirtv1.VirtualMachineInstance{ObjectMeta: metadata(dstVMName), Status: kubevirtv1.VirtualMachineInstanceStatus{Phase: kubevirtv1.Running}},
-		&corev1.Pod{ObjectMeta: metadata("dst-launcher")},
-		&corev1.Secret{ObjectMeta: metadata("dst-secret")},
+		&kubevirtv1.VirtualMachineInstance{ObjectMeta: metadata(actor.vmName), Status: kubevirtv1.VirtualMachineInstanceStatus{Phase: kubevirtv1.Running}},
+		&corev1.Pod{ObjectMeta: metadata(resourcePrefix + "dst-launcher")},
+		&corev1.Secret{ObjectMeta: metadata(resourcePrefix + "dst-secret")},
 		dv,
 	}
-	for i, obj := range s.resources {
+	for i, obj := range actor.resources {
 		obj.SetUID(types.UID(fmt.Sprintf("%s-resource-%d", owner.uid, i)))
 		if err := s.store.Create(s.ctx, obj); err != nil {
 			s.fail("create %T %s: %v", obj, client.ObjectKeyFromObject(obj), err)
@@ -385,6 +535,21 @@ func (s *dstSimulation) createResources(owner dstOwner) {
 		})
 		s.record("created %T %s uid=%s owner=%s", obj, client.ObjectKeyFromObject(obj), obj.GetUID(), owner.apiID)
 	}
+	if actor == s.actors[s.key] {
+		s.resources = actor.resources
+	}
+}
+
+func (s *dstSimulation) allActorResources() []client.Object {
+	var resources []client.Object
+	for key, actor := range s.actors {
+		if key == s.key {
+			resources = append(resources, s.resources...)
+			continue
+		}
+		resources = append(resources, actor.resources...)
+	}
+	return resources
 }
 
 func (s *dstSimulation) observe() {

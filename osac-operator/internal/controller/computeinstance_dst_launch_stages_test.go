@@ -149,7 +149,7 @@ func (r *dstLaunchRequest) advance(s *dstSimulation, stage dstLaunchStage) {
 
 func (r *dstLaunchRequest) issue(t *dstTransport, call *dstCall) {
 	s := t.sim
-	r.id, r.epoch, r.owner = call.id, call.worker.epoch, s.owner
+	r.id, r.epoch, r.owner = call.id, call.worker.epoch, call.worker.owner
 	r.issued, r.deadline = s.clock.Now(), s.clock.Now().Add(t.deadline)
 	if job := dstJob(s.instance(), computeInstanceProvisionTask); job != nil {
 		r.attempt = job.Attempt
