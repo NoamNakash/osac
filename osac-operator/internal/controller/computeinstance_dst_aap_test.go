@@ -17,14 +17,19 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
 	"strconv"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	meta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	kubevirtv1 "kubevirt.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/osac-project/osac/osac-operator/pkg/aap"
@@ -250,12 +255,41 @@ func (a *dstAAP) scheduleDeprovision(op *dstOperation) {
 	s.schedule(time.Second, "deprovision job completes", func() {
 		a.setJobStatus(id, "successful")
 	})
-	// Use the identities captured when the request was accepted. A delayed
-	// effect does not get to discover new same-named resources as targets.
-	targets := slices.Clone(s.resources)
 	s.schedule(s.removeResourcesAfter, "provider removes resources", func() {
-		a.removeOwnedResources(op, targets)
+		// The real delete playbook queries resources during execution, after
+		// job acceptance. Discover current targets from the store, not the
+		// cleanup ledger, so late-created resources remain visible.
+		a.removeOwnedResources(op, a.deletionTargets(op))
 	})
+}
+
+func (a *dstAAP) deletionTargets(op *dstOperation) []client.Object {
+	s := a.sim
+	volumes := &unstructured.UnstructuredList{}
+	volumes.SetGroupVersionKind(dataVolumeListGVK)
+	lists := []client.ObjectList{
+		&kubevirtv1.VirtualMachineList{}, &kubevirtv1.VirtualMachineInstanceList{},
+		&corev1.PodList{}, &corev1.SecretList{}, volumes,
+	}
+	var targets []client.Object
+	for _, list := range lists {
+		if err := s.store.List(s.ctx, list, client.InNamespace(dstNamespace),
+			client.MatchingLabels{computeInstanceIDVMLabel: op.owner.apiID}); err != nil {
+			s.fail("provider model: discover cleanup targets: %v", err)
+		}
+		items, err := meta.ExtractList(list)
+		if err != nil {
+			s.fail("provider model: extract cleanup targets: %v", err)
+		}
+		current := make([]client.Object, 0, len(items))
+		for _, item := range items {
+			current = append(current, item.(client.Object))
+		}
+		slices.SortFunc(current, func(a, b client.Object) int { return cmp.Compare(a.GetName(), b.GetName()) })
+		targets = append(targets, current...)
+	}
+	s.record("cleanup job=%d discovered=%d owner=%s at execution", op.launch.id, len(targets), op.owner.apiID)
+	return targets
 }
 
 func (a *dstAAP) removeOwnedResources(op *dstOperation, targets []client.Object) {

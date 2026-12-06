@@ -23,25 +23,19 @@ import (
 	"fmt"
 	"time"
 
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-
 	. "github.com/onsi/ginkgo/v2" //nolint:revive,staticcheck
 	. "github.com/onsi/gomega"
 
-	"github.com/osac-project/osac/osac-operator/api/v1alpha1"
 	"github.com/osac-project/osac/osac-operator/internal/networktask"
 	"github.com/osac-project/osac/osac-operator/pkg/aap"
 )
 
 var dstDiagnoseLateCommit = flag.Bool("dst-osac-8557", false, "register the expected-failing queued-launch diagnostic")
 
-var dstDiagnoseCleanupRace = flag.Bool("dst-cleanup-boundary-race", false, "register the expected-failing cleanup observation race diagnostic")
-
 type dstDiscoveryProfile struct {
 	offset            time.Duration
 	order             int
 	cleanupReplyAfter time.Duration
-	checkStall        bool
 }
 
 func dstStartStagedLaunch(s *dstSimulation, plan dstLaunchPlan) (*dstTransport, *dstCall) {
@@ -106,11 +100,6 @@ func dstRunDiscoveryBoundary(s *dstSimulation, profile dstDiscoveryProfile) {
 			request.release(t, networktask.LostLaunchTimeout+profile.offset)
 			s.record("planned commit call=%d discovery-age=%s order=%d cleanup-reply-after=%s",
 				call.id, networktask.LostLaunchTimeout+profile.offset, profile.order, profile.cleanupReplyAfter)
-			if profile.checkStall {
-				s.schedule(networktask.LostLaunchTimeout+12*time.Second, "check cleanup progress after tied observation", func() {
-					dstObserveCleanupStall(s, call)
-				})
-			}
 		}
 		if !origin.IsZero() && s.clock.Now().Equal(origin.Add(networktask.LostLaunchTimeout)) {
 			atBoundary = len(jobs)
@@ -148,32 +137,13 @@ func describeDSTLateCommitDiagnostic() {
 	})
 }
 
-func dstObserveCleanupStall(s *dstSimulation, call *dstCall) {
-	GinkgoHelper()
-	// This check runs after the provision and deprovision effects have
-	// settled, while proving that the controller still owns the resources.
-	if s.deleted || len(s.resources) == 0 {
-		return
-	}
-	dstExpectCommittedLaunch(s, call, dstReplyDropped)
-	Expect(s.aap.canStillCreate()).To(BeFalse())
-	instance := s.instance()
-	Expect(controllerutil.ContainsFinalizer(instance, osacComputeInstanceFinalizer)).To(BeTrue())
-	cleanup := dstJob(instance, computeInstanceDeprovisionTask)
-	Expect(cleanup).NotTo(BeNil())
-	Expect(cleanup.State).To(Equal(v1alpha1.NetworkJobStateSucceeded))
-	s.record("lifecycle diagnostic: cleanup completed before late provision effects; finalizer retained with %d owned resources", len(s.resources))
-}
-
-func describeDSTCleanupBoundaryDiagnostic() {
-	Describe("ComputeInstance DST congestion cleanup boundary diagnostic", Label(computeInstanceDSTLabel), func() {
-		It("converges when provision effects win the first post-cleanup poll tie", func(ctx SpecContext) {
-			replayDSTScenario(ctx, "discovery-tie-cleanup-stall", func(s *dstSimulation) {
-				dstRunDiscoveryBoundary(s, dstDiscoveryProfile{order: 1, cleanupReplyAfter: time.Second, checkStall: true})
-			})
+var _ = Describe("ComputeInstance DST congestion cleanup boundary regression", Label(computeInstanceDSTLabel), func() {
+	It("discovers late-created resources with the original one-second cleanup reply", func(ctx SpecContext) {
+		replayDSTScenario(ctx, "execution-time-cleanup-discovery", func(s *dstSimulation) {
+			dstRunDiscoveryBoundary(s, dstDiscoveryProfile{order: 1, cleanupReplyAfter: time.Second})
 		})
 	})
-}
+})
 
 var _ = Describe("ComputeInstance DST congestion launch stages", Label(computeInstanceDSTLabel), func() {
 	for _, scenario := range []struct {

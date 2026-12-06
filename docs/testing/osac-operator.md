@@ -115,24 +115,27 @@ The pending server transaction can still commit after finalizer removal.
 A provider-model error, worker watchdog, or empty spec selection produces
 a separate failure marker.
 
-The passing discovery tie schedules use an immediate modeled deprovision
-reply. With a one-second reply delay, seed 2 lets the late provision
-effect run before the next cleanup poll, after deprovision captured its
-targets. Replay that modeled non-convergence separately:
+Cleanup targets are discovered from the simulated Kubernetes store when the
+provider removal event executes. This includes resources created after AAP
+job acceptance. Discovery is scoped by namespace and ComputeInstance API ID,
+then the existing owner and UID checks protect the selected objects.
+
+The former seed-2 cleanup-stall case is now a normal regression with its
+original one-second cleanup reply delay. Replay it from `osac-operator/`:
 
 ```bash
-go test ./internal/controller -run '^TestControllers$' -count=1 \
+go test -race ./internal/controller -run '^TestControllers$' -count=1 \
   -args -ginkgo.label-filter=computeinstance-dst -ginkgo.fail-on-empty \
-  -ginkgo.focus='ComputeInstance DST congestion cleanup boundary diagnostic' \
-  -dst-cleanup-boundary-race -dst-seed=2
+  -ginkgo.focus='ComputeInstance DST congestion cleanup boundary regression' \
+  -dst-seed=2
 ```
 
-The trace records `lifecycle diagnostic: cleanup completed before late
-provision effects`, then the replay fails its event budget with five owned
-resources and a retained finalizer. The fake captures removal targets at
-job acceptance. The [default VM delete tasks](../../osac-aap/collections/ansible_collections/osac/templates/roles/ocp_virt_vm/tasks/delete_resources.yaml)
-delete resources by name when each task executes. The diagnostic
-establishes a candidate under the fake's ordering and target selection.
+The obsolete `-dst-cleanup-boundary-race` diagnostic flag was removed.
+The [default VM delete tasks](../../osac-aap/collections/ansible_collections/osac/templates/roles/ocp_virt_vm/tasks/delete_resources.yaml)
+perform named deletes and later label queries during execution. The model
+groups these into one removal event and retains its explicit ownership/UID
+assumptions. It does not reproduce every Ansible task boundary or establish
+safety for writes that occur after the modeled removal event.
 
 ### Persistence failures
 
@@ -227,8 +230,8 @@ Run from `osac-operator/` with the Go toolchain and Git. Add
 
 The corpus replays each schedule and seed twice and compares the
 normalized outcome and virtual-time trace. The trial run selected
-66 specs, including 62 seeded scenarios (12,400 executions) and four
-fixed model checks. It took 42.0 seconds in Ginkgo and 44.0 seconds wall
+67 specs, including 63 seeded scenarios (12,600 executions) and four
+fixed model checks. It took 42.9 seconds in Ginkgo and 45.2 seconds wall
 time including Go invocation on the development host.
 Wall time is reported outside the compared traces.
 
