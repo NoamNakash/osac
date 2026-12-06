@@ -25,6 +25,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2" //nolint:revive,staticcheck
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	kubevirtv1 "kubevirt.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -285,7 +286,7 @@ var _ = Describe("ComputeInstance DST congestion observation recovery", Label(co
 		})
 	})
 
-	It("keeps same-name replacement resources safe during a retired observation", func(ctx SpecContext) {
+	It("keeps a replacement safe from a stale Kubernetes snapshot and old cleanup effect", func(ctx SpecContext) {
 		replayDSTScenario(ctx, "replacement-with-controlled-observations", func(s *dstSimulation) {
 			t := newDSTTransport(s)
 			t.endpoints = map[dstEndpoint]dstEndpointPlan{dstGet: {replyAfter: time.Second}}
@@ -299,10 +300,127 @@ var _ = Describe("ComputeInstance DST congestion observation recovery", Label(co
 		})
 	})
 
+	It("drops the original Get response after a same-name replacement is ready", func(ctx SpecContext) {
+		replayDSTScenario(ctx, "held-get-across-same-name-replacement", dstRunHeldGetAcrossReplacement)
+	})
+
 	It("holds cleanup across stale target snapshots and a competing status write", func(ctx SpecContext) {
 		replayDSTScenario(ctx, "congested-cleanup-observation-conflict", dstRunCleanupObservationConflict)
 	})
 })
+
+func dstRunHeldGetAcrossReplacement(s *dstSimulation) {
+	GinkgoHelper()
+	const hold = time.Minute
+	const tick = time.Millisecond
+
+	original := s.owner
+	t, launch := dstStartStagedLaunch(s, dstLaunchPlan{})
+	t.endpoints = map[dstEndpoint]dstEndpointPlan{dstGet: {replyAfter: hold}}
+	waiting := s.trackFault("hold original Get through same-name replacement")
+	var oldGet *dstCall
+	var processedAt, retiredAt, deletedAt, readyAt time.Time
+	var replacement *v1alpha1.ComputeInstance
+	var resources []client.Object
+	var launches int
+	released := false
+
+	s.drain(func() {
+		if oldGet == nil {
+			gets := dstEndpointCalls(t, dstGet)
+			if len(gets) == 0 || gets[0].processedAt.IsZero() {
+				return
+			}
+			oldGet = gets[0]
+			processedAt = oldGet.processedAt
+			Expect(oldGet.snapshot.err).NotTo(HaveOccurred())
+			Expect(oldGet.snapshot.job).NotTo(BeNil())
+			Expect(oldGet.snapshot.job.ID).To(Equal(launch.launch.jobID))
+			Expect(oldGet.target).To(Equal(strconv.Itoa(launch.launch.jobID)))
+			Expect(oldGet.worker.epoch).To(Equal(s.controllerEpoch))
+			Expect(oldGet.clientDone).To(BeFalse())
+			Expect(s.instance().UID).To(Equal(original.uid))
+			s.schedule(2*time.Second, "retire worker holding the original Get", func() {
+				Expect(s.resources).NotTo(BeEmpty(), s.traceText())
+				Expect(oldGet.server).NotTo(BeNil())
+				Expect(oldGet.clientDone).To(BeFalse())
+				t.endpoints[dstGet] = dstEndpointPlan{}
+				s.startController()
+				Expect(oldGet.worker.done).To(BeClosed())
+				Expect(t.workers).To(BeEmpty())
+				Expect(s.controllerEpoch).To(Equal(oldGet.worker.epoch + 1))
+				retiredAt = s.clock.Now()
+				s.delete()
+			})
+			s.schedule(hold-tick, "snapshot ready replacement before old Get delivery", func() {
+				Expect(readyAt.IsZero()).To(BeFalse(), s.traceText())
+				Expect(s.ready).To(BeTrue(), s.traceText())
+				Expect(oldGet.server).NotTo(BeNil())
+				Expect(oldGet.clientDone).To(BeFalse())
+				replacement = s.instance().DeepCopy()
+				Expect(client.ObjectKeyFromObject(replacement)).To(Equal(s.key))
+				Expect(replacement.UID).To(Equal(s.owner.uid))
+				Expect(replacement.UID).NotTo(Equal(original.uid))
+				Expect(replacement.Labels[osacComputeInstanceIDLabel]).NotTo(Equal(original.apiID))
+				Expect(dstJob(replacement, computeInstanceProvisionTask).JobID).NotTo(Equal(oldGet.target))
+				Expect(s.resources).To(HaveLen(5))
+				for _, resource := range s.resources {
+					saved := resource.DeepCopyObject().(client.Object)
+					Expect(s.store.Get(s.ctx, client.ObjectKeyFromObject(resource), saved)).To(Succeed())
+					Expect(saved.GetLabels()[computeInstanceIDVMLabel]).To(Equal(s.owner.apiID))
+					resources = append(resources, saved)
+				}
+				launches = len(s.aap.launches)
+			})
+			return
+		}
+
+		if deletedAt.IsZero() && s.deleted {
+			Expect(retiredAt.IsZero()).To(BeFalse())
+			Expect(oldGet.server).NotTo(BeNil())
+			Expect(s.resources).To(BeEmpty())
+			deletedAt = s.clock.Now()
+			s.schedule(tick, "create same-name replacement before old Get delivery", s.beginReplacement)
+		}
+		if !deletedAt.IsZero() && readyAt.IsZero() && s.ready {
+			Expect(s.instance().UID).NotTo(Equal(original.uid))
+			Expect(s.resources).NotTo(BeEmpty())
+			readyAt = s.clock.Now()
+			s.record("replacement ready while original Get call=%d is pending", oldGet.id)
+		}
+		if released || oldGet.server != nil {
+			return
+		}
+
+		deliveredAt := s.clock.Now()
+		Expect(deliveredAt).To(Equal(processedAt.Add(hold)))
+		Expect(processedAt.Before(retiredAt) && retiredAt.Before(deletedAt) &&
+			deletedAt.Before(readyAt) && readyAt.Before(deliveredAt)).To(BeTrue(), s.traceText())
+		Expect(replacement).NotTo(BeNil(), s.traceText())
+		Expect(oldGet.snapshot.job.ID).To(Equal(launch.launch.jobID))
+		Expect(oldGet.worker.done).To(BeClosed())
+		Expect(oldGet.worker.epoch).To(BeNumerically("<", s.controllerEpoch))
+		Expect(oldGet.clientDone).To(BeFalse())
+		Expect(oldGet.clientAt.IsZero()).To(BeTrue())
+		Expect(s.traceText()).To(ContainSubstring(fmt.Sprintf("call=%d late response dropped", oldGet.id)))
+		Expect(s.traceText()).NotTo(ContainSubstring(fmt.Sprintf("call=%d epoch=%d resumed", oldGet.id, oldGet.worker.epoch)))
+		Expect(equality.Semantic.DeepEqual(s.instance(), replacement)).To(BeTrue(), s.traceText())
+		Expect(s.resources).To(HaveLen(len(resources)))
+		for _, saved := range resources {
+			live := saved.DeepCopyObject().(client.Object)
+			Expect(s.store.Get(s.ctx, client.ObjectKeyFromObject(saved), live)).To(Succeed())
+			Expect(equality.Semantic.DeepEqual(live, saved)).To(BeTrue(), "old Get changed %T %s", saved, client.ObjectKeyFromObject(saved))
+		}
+		Expect(s.aap.launches).To(HaveLen(launches), "old Get started an extra operation")
+		released = true
+		waiting()
+		s.schedule(tick, "delete replacement after old Get dropped", s.delete)
+	})
+
+	Expect(released).To(BeTrue(), s.traceText())
+	Expect(t.workers).To(BeEmpty())
+	s.expectCleanProvider()
+}
 
 func dstRunCleanupObservationConflict(s *dstSimulation) {
 	GinkgoHelper()

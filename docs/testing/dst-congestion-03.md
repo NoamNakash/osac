@@ -21,17 +21,23 @@ the staged AAP and Kubernetes doubles.
   the retired epoch are dropped.
 - The target cache can show absence while resources exist and presence after
   cleanup. An authoritative read failure and a competing status write exercise
-  finalizer and version checks. A separate scenario replays old-incarnation
-  observations against a same-name replacement under controlled Get delivery.
+  finalizer and version checks. A held Get response for the original job is
+  delivered after its worker is retired, the original instance is deleted, and
+  a same-name replacement is ready. The response is dropped without resuming
+  the retired worker or changing the replacement or its resources.
 
 Run from `osac-operator/` with Go and the module dependencies available.
 Set `KUBEBUILDER_ASSETS` to a missing path for the standalone run:
 
 ```bash
-KUBEBUILDER_ASSETS=/nonexistent go test -race ./internal/controller -run '^TestControllers$' -count=1   -args -ginkgo.label-filter=computeinstance-dst -ginkgo.fail-on-empty   -ginkgo.focus='ComputeInstance DST congestion observation recovery'   -dst-seed=2
+KUBEBUILDER_ASSETS=/nonexistent go test -race ./internal/controller -run '^TestControllers$' -count=1 \
+  -args -ginkgo.label-filter=computeinstance-dst -ginkgo.fail-on-empty \
+  -ginkgo.focus='ComputeInstance DST congestion observation recovery' -dst-seed=2
 ```
 
-Replace `-dst-seed=2` with `-dst-corpus` for the seed corpus. Real API
+Replace `-dst-seed=2` with `-dst-corpus` for the seed corpus, or set the focus
+to `drops the original Get response` to run the held-response regression alone.
+Real API
 persistence and finalizer semantics are covered separately by the retained
 Envtest cases in the [operator suite guide](osac-operator.md). The simulated
 outages model endpoint results. AAP HTTP behavior, Controller timing,

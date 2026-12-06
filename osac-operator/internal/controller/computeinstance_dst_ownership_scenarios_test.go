@@ -41,7 +41,7 @@ func (s *dstSimulation) expectViolation(kind dstViolationKind, message string) {
 	s.record("expected violation: %s", err)
 }
 
-func (s *dstSimulation) replaceInstance() *v1alpha1.ComputeInstance {
+func (s *dstSimulation) beginReplacement() {
 	GinkgoHelper()
 	s.owner = dstOwner{apiID: "dst-replacement-api-id", uid: "dst-replacement-uid", tenant: dstTenant}
 	replacement := &v1alpha1.ComputeInstance{ObjectMeta: metav1.ObjectMeta{
@@ -52,6 +52,11 @@ func (s *dstSimulation) replaceInstance() *v1alpha1.ComputeInstance {
 	Expect(s.store.Create(s.ctx, replacement)).To(Succeed())
 	s.record("replacement created instance=%s uid=%s apiID=%s", s.key, s.owner.uid, s.owner.apiID)
 	s.schedule(0, "observe replacement create", s.reconcile)
+}
+
+func (s *dstSimulation) replaceInstance() *v1alpha1.ComputeInstance {
+	GinkgoHelper()
+	s.beginReplacement()
 	s.drain(func() {})
 	Expect(s.ready).To(BeTrue(), s.traceText())
 	return s.instance()
