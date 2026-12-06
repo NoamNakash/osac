@@ -117,6 +117,7 @@ func (t *dstTransport) deliver(key string, run func(context.Context) func()) err
 		t.sim.record("worker key=%s epoch=%d coalesced", key, worker.epoch)
 		return nil
 	}
+	t.sim.consumeTransition("worker start " + key)
 	ctx, cancel := context.WithCancel(t.sim.ctx)
 	worker := &dstWorker{
 		key: key, epoch: t.sim.controllerEpoch, cancel: cancel,
@@ -292,6 +293,7 @@ func (t *dstTransport) complete(id int, result dstCallResult) error {
 	if call.clientDone {
 		return fmt.Errorf("duplicate client completion call=%d", id)
 	}
+	t.sim.consumeTransition("worker resume " + call.worker.key)
 	call.clientDone = true
 	call.clientAt = t.sim.clock.Now()
 	call.clientErr = result.err

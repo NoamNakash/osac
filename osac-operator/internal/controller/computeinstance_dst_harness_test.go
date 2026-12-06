@@ -96,6 +96,8 @@ type dstSimulation struct {
 	rng                  *rand.Rand
 	events               []dstEvent
 	eventsRun            int
+	scenario             string
+	seed                 uint64
 	budget               dstBudget
 	phase                string
 	pendingFaults        map[string]bool
@@ -157,7 +159,7 @@ func newDSTSimulation(ctx context.Context, scenario string, seed uint64, revisio
 	persistence := &dstPersistence{Client: store}
 	target := &dstCluster{cached: store, authoritative: store}
 	sim := &dstSimulation{
-		ctx: ctx, start: start, budget: dstDefaultBudget, pendingFaults: make(map[string]bool), removeResourcesAfter: 3 * time.Second, clock: clock, rng: rand.New(rand.NewPCG(seed, 0)),
+		ctx: ctx, scenario: scenario, seed: seed, start: start, budget: dstDefaultBudget, pendingFaults: make(map[string]bool), removeResourcesAfter: 3 * time.Second, clock: clock, rng: rand.New(rand.NewPCG(seed, 0)),
 		store: store, persistence: persistence, target: target, aap: provider, key: client.ObjectKeyFromObject(ci),
 		owner:    dstOwner{apiID: dstAPIID, uid: ci.UID, tenant: dstTenant},
 		evidence: dstOwnershipEvidence{settled: make(map[int]bool), removed: make(map[types.UID]bool)},
@@ -223,7 +225,16 @@ func (s *dstSimulation) drain(afterEvent func()) {
 	}
 }
 
-func (s *dstSimulation) runEvents(afterEvent func()) error {
+func (s *dstSimulation) runEvents(afterEvent func()) (err error) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			if stop, ok := failure.(*dstBudgetStop); ok {
+				err = stop.err
+				return
+			}
+			panic(failure)
+		}
+	}()
 	s.recordPhase()
 	for len(s.events) > 0 {
 		slices.SortStableFunc(s.events, func(a, b dstEvent) int {
@@ -255,11 +266,14 @@ func (s *dstSimulation) runEvents(afterEvent func()) error {
 	}
 	if s.transport != nil {
 		if err := s.transport.checkDrained(); err != nil {
-			return err
+			return s.drainFailure(err.Error())
 		}
 	}
 	if len(s.pendingFaults) != 0 {
-		return fmt.Errorf("event queue drained before faults ended: %v", s.outstandingFaults())
+		return s.drainFailure("event queue drained before faults ended")
+	}
+	if len(s.pendingLaunchReceipts()) != 0 {
+		return s.drainFailure("event queue drained with received provisioning intent")
 	}
 	return nil
 }

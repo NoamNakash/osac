@@ -111,13 +111,33 @@ func (s *dstSimulation) recordPhase() {
 	}
 }
 
+// Only the scheduler consumes transition budget. The sentinel unwinds the
+// current event before the additional transition runs, and runEvents returns
+// the budget result. Other panics still propagate.
+type dstBudgetStop struct{ err error }
+
+func (s *dstSimulation) consumeTransition(name string) {
+	if s.eventsRun >= s.budget.maxEvents {
+		panic(&dstBudgetStop{err: s.budgetFailure("event limit before " + name)})
+	}
+	s.eventsRun++
+}
+
 func (s *dstSimulation) budgetFailure(limit string) error {
+	return s.drainFailure(fmt.Sprintf("%s budget exhausted (%s)", s.phase, limit))
+}
+
+func (s *dstSimulation) drainFailure(reason string) error {
 	pending := make([]string, 0, min(len(s.events), 10))
 	for _, event := range s.events[:min(len(s.events), 10)] {
-		pending = append(pending, fmt.Sprintf("%s@%s", event.name, event.at.Sub(s.start)))
+		pending = append(pending, fmt.Sprintf("%d:%s@%s", len(pending), event.name, event.at.Sub(s.start)))
 	}
-	resources := make([]string, 0, len(s.resources))
-	for _, resource := range s.resources {
+	resources := make([]string, 0, len(s.evidence.created))
+	for _, receipt := range s.evidence.created {
+		resource := receipt.object
+		if s.evidence.removed[resource.GetUID()] {
+			continue
+		}
 		resources = append(resources, fmt.Sprintf("%T:%s uid=%s owner=%s", resource, client.ObjectKeyFromObject(resource),
 			resource.GetUID(), resource.GetLabels()[computeInstanceIDVMLabel]))
 	}
@@ -127,9 +147,31 @@ func (s *dstSimulation) budgetFailure(limit string) error {
 			liveJobs = append(liveJobs, op.id)
 		}
 	}
-	return fmt.Errorf("%s budget exhausted (%s): events=%d/%d virtualTime=%s/%s pendingWork=%d %v pendingFaults=%v liveResources=%v createCapableJobs=%v",
-		s.phase, limit, s.eventsRun, s.budget.maxEvents, s.clock.Since(s.start), s.budget.maxVirtualTime,
-		len(s.events), pending, s.outstandingFaults(), resources, liveJobs)
+	receipts := s.pendingLaunchReceipts()
+	requests := make([]string, 0, len(receipts))
+	var workers, calls []string
+	for _, receipt := range receipts {
+		requests = append(requests, fmt.Sprintf("call=%d epoch=%d attempt=%d label=%s stage=%s owner=%s",
+			receipt.id, receipt.epoch, receipt.attempt, receipt.label, receipt.stage, receipt.owner.apiID))
+	}
+	if t := s.transport; t != nil {
+		for _, key := range slices.Sorted(maps.Keys(t.workers)) {
+			workers = append(workers, fmt.Sprintf("%s epoch=%d", key, t.workers[key].epoch))
+		}
+		for _, id := range slices.Sorted(maps.Keys(t.calls)) {
+			call := t.calls[id]
+			if call.server != nil || (call.launch != nil && !call.launch.finished()) {
+				entry := fmt.Sprintf("call=%d epoch=%d clientDone=%t", id, call.worker.epoch, call.clientDone)
+				if call.launch != nil {
+					entry += fmt.Sprintf(" launchStage=%s replyStage=%s launchPlan=%+v", call.launch.stage, call.launch.reply, call.launch.plan)
+				}
+				calls = append(calls, entry)
+			}
+		}
+	}
+	return fmt.Errorf("%s: scenario=%s seed=%d epoch=%d events=%d/%d virtualTime=%s/%s pendingWork=%d %v pendingFaults=%v pendingRequests=%v pendingCalls=%v workers=%v liveResources=%v createCapableJobs=%v",
+		reason, s.scenario, s.seed, s.controllerEpoch, s.eventsRun, s.budget.maxEvents, s.clock.Since(s.start), s.budget.maxVirtualTime,
+		len(s.events), pending, s.outstandingFaults(), requests, calls, workers, resources, liveJobs)
 }
 
 var _ = Describe("ComputeInstance DST budgets", Label(computeInstanceDSTLabel), func() {

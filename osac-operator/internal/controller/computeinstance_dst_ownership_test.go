@@ -48,10 +48,21 @@ type dstCreatedResource struct {
 	object client.Object
 }
 
+// A receipt is a value snapshot taken at a server transition. It has no
+// reference to the provider's mutable request, job, label or response indexes.
+type dstLaunchReceipt struct {
+	id, epoch int
+	attempt   int32
+	label     string
+	owner     dstOwner
+	stage     dstLaunchStage
+}
+
 // The operation and effect receipts are separate from the provider's active
 // job map, cleanup targets, and CR status. Terminal and removal events update
 // separate indexes without altering the original receipts.
 type dstOwnershipEvidence struct {
+	launches  []dstLaunchReceipt
 	accepted  []dstAcceptedOperation
 	settled   map[int]bool
 	created   []dstCreatedResource
@@ -157,14 +168,35 @@ func (s *dstSimulation) checkOwnership(ci *v1alpha1.ComputeInstance) error {
 }
 
 func (s *dstSimulation) checkPendingLaunchOwnership(ci *v1alpha1.ComputeInstance) error {
-	for _, id := range slices.Sorted(maps.Keys(s.aap.launchRequests)) {
-		request := s.aap.launchRequests[id]
-		if (request.stage == dstLaunchReceived || request.stage == dstLaunchQueued || request.stage == dstLaunchProcessing) && !dstOwnerHasFinalizer(ci, request.owner) {
+	for _, receipt := range s.pendingLaunchReceipts() {
+		if !dstOwnerHasFinalizer(ci, receipt.owner) {
 			return dstViolationf(dstLifecycleViolation, "cleanup finalizer removed with received provisioning intent: call=%d stage=%s owner=%s uid=%s",
-				request.id, request.stage, request.owner.apiID, request.owner.uid)
+				receipt.id, receipt.stage, receipt.owner.apiID, receipt.owner.uid)
+		}
+		request := s.aap.launchRequests[receipt.id]
+		if request == nil || request.stage != receipt.stage || request.owner != receipt.owner ||
+			request.epoch != receipt.epoch || request.attempt != receipt.attempt || request.label != receipt.label {
+			return dstViolationf(dstModelViolation, "received launch missing from provider accounting: call=%d stage=%s epoch=%d",
+				receipt.id, receipt.stage, receipt.epoch)
 		}
 	}
 	return nil
+}
+
+func (s *dstSimulation) pendingLaunchReceipts() []dstLaunchReceipt {
+	latest := make(map[int]dstLaunchReceipt)
+	for _, receipt := range s.evidence.launches {
+		latest[receipt.id] = receipt
+	}
+	var pending []dstLaunchReceipt
+	for _, id := range slices.Sorted(maps.Keys(latest)) {
+		receipt := latest[id]
+		switch receipt.stage {
+		case dstLaunchReceived, dstLaunchQueued, dstLaunchProcessing:
+			pending = append(pending, receipt)
+		}
+	}
+	return pending
 }
 
 func dstOwnerHasFinalizer(ci *v1alpha1.ComputeInstance, owner dstOwner) bool {

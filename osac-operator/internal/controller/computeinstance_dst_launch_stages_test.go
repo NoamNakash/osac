@@ -130,8 +130,19 @@ func (r *dstLaunchRequest) finished() bool {
 }
 
 func (r *dstLaunchRequest) advance(s *dstSimulation, stage dstLaunchStage) {
+	// Processing and settlement each run in a scheduled event. Receipt and
+	// queueing occur inline when the worker reports a newly issued request.
+	if stage == dstLaunchReceived || stage == dstLaunchQueued {
+		s.consumeTransition("launch " + string(stage))
+	}
 	if err := r.transition(stage, s.clock.Now()); err != nil {
 		s.fail("%v", err)
+	}
+	if stage != dstLaunchUnsubmitted {
+		s.evidence.launches = append(s.evidence.launches, dstLaunchReceipt{
+			id: r.id, epoch: r.epoch, attempt: r.attempt,
+			label: r.label, owner: r.owner, stage: stage,
+		})
 	}
 	s.record("launch call=%d stage=%s job=%d", r.id, stage, r.jobID)
 }
