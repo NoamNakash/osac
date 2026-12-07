@@ -253,6 +253,9 @@ func (b *dstAAPBacklog) recover(requestSlots, executionSlots int) error {
 	if requestSlots <= 0 || executionSlots <= 0 {
 		return dstViolationf(dstModelViolation, "AAP backlog recovery requires positive capacity: requests=%d executions=%d", requestSlots, executionSlots)
 	}
+	if requestSlots < b.activeRequests || executionSlots < b.activeExecutions {
+		return dstViolationf(dstModelViolation, "AAP backlog recovery below active work: requests=%d/%d executions=%d/%d", requestSlots, b.activeRequests, executionSlots, b.activeExecutions)
+	}
 	if err := b.recoverRequests(requestSlots); err != nil {
 		return err
 	}
@@ -262,6 +265,9 @@ func (b *dstAAPBacklog) recover(requestSlots, executionSlots int) error {
 func (b *dstAAPBacklog) recoverRequests(slots int) error {
 	if slots <= 0 {
 		return dstViolationf(dstModelViolation, "AAP request recovery requires positive capacity: requests=%d", slots)
+	}
+	if slots < b.activeRequests {
+		return dstViolationf(dstModelViolation, "AAP request recovery below active work: slots=%d active=%d", slots, b.activeRequests)
 	}
 	b.profile.requestSlots = slots
 	b.requestPaused = false
@@ -273,6 +279,9 @@ func (b *dstAAPBacklog) recoverRequests(slots int) error {
 func (b *dstAAPBacklog) recoverExecutions(slots int) error {
 	if slots <= 0 {
 		return dstViolationf(dstModelViolation, "AAP execution recovery requires positive capacity: executions=%d", slots)
+	}
+	if slots < b.activeExecutions {
+		return dstViolationf(dstModelViolation, "AAP execution recovery below active work: slots=%d active=%d", slots, b.activeExecutions)
 	}
 	b.profile.executionSlots = slots
 	b.executionPaused = false

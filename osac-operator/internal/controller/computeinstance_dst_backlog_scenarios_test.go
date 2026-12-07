@@ -172,6 +172,88 @@ var _ = Describe("ComputeInstance DST shared AAP backlog", Label(computeInstance
 		})
 	})
 
+	It("rejects capacity reductions below occupied slots atomically", func(ctx SpecContext) {
+		replayDSTScenario(ctx, "AAP-backlog-occupied-capacity", func(s *dstSimulation) {
+			Expect(s.aap.enableBacklog(dstQueueProfile{requestSlots: 2, executionSlots: 2})).To(Succeed())
+			b := s.aap.backlog
+			b.activeRequests, b.activeExecutions = 2, 2
+			b.pauseRequests()
+			b.pauseExecutions()
+			for _, err := range []error{b.recoverRequests(1), b.recoverExecutions(1), b.recover(3, 1)} {
+				var violation *dstViolation
+				Expect(errors.As(err, &violation)).To(BeTrue())
+				Expect(violation.kind).To(Equal(dstModelViolation))
+				Expect(violation.message).To(ContainSubstring("below active work"))
+			}
+			Expect(b.profile.requestSlots).To(Equal(2))
+			Expect(b.profile.executionSlots).To(Equal(2))
+			Expect(b.requestPaused && b.executionPaused).To(BeTrue())
+			Expect(b.recover(2, 2)).To(Succeed())
+		})
+	})
+
+	It("retains the finalizer across delayed Cancel under shared backlog", func(ctx SpecContext) {
+		replayDSTScenario(ctx, "AAP-backlog-delayed-cancel", func(s *dstSimulation) {
+			t := newDSTTransport(s)
+			s.transport = t
+			actors := dstMultiActors(s, 4)
+			victim := actors[0]
+			s.aap.lateProvision = true
+			Expect(s.aap.enableBacklog(dstQueueProfile{
+				requestSlots: 1, executionSlots: 1, requestService: time.Second,
+				executionService: time.Second, deprovisionService: time.Second,
+			})).To(Succeed())
+			t.launchPlans = make(map[dstOwner]dstLaunchPlan)
+			for i, actor := range actors {
+				t.launchPlans[actor.owner] = dstLaunchPlan{}
+				s.scheduleOrdered(0, i, "submit "+actor.key.String(), actor.reconcile)
+			}
+			t.endpoints = map[dstEndpoint]dstEndpointPlan{
+				dstCancel: {replyAfter: 4 * time.Second},
+				dstList:   {},
+			}
+			s.startController()
+			defer func() { Expect(t.retire()).To(Succeed()) }()
+			s.schedule(1500*time.Millisecond, "delete while both queues are saturated", func() {
+				b := s.aap.backlog
+				Expect(b.activeRequests).To(Equal(1))
+				Expect(b.activeExecutions).To(Equal(1))
+				Expect(b.requestQueue).NotTo(BeEmpty())
+				victim.delete()
+			})
+			sawHeld, sawAck, deletePeers := false, false, false
+			s.drain(func() {
+				calls := dstEndpointCalls(t, dstCancel)
+				if !sawAck && len(calls) > 0 {
+					call := calls[0]
+					if !call.processedAt.IsZero() {
+						Expect(call.worker.owner).To(Equal(victim.owner))
+						Expect(s.aap.canStillCreateFor(victim.owner)).To(BeTrue(), s.traceText())
+						Expect(s.actorInstance(victim.owner).Finalizers).To(ContainElement(osacComputeInstanceFinalizer))
+						if call.clientDone {
+							Expect(sawHeld).To(BeTrue())
+							Expect(call.clientErr).NotTo(HaveOccurred())
+							Expect(call.clientAt.Sub(call.processedAt)).To(Equal(4 * time.Second))
+							sawAck = true
+						} else {
+							sawHeld = true
+						}
+					}
+				}
+				if !deletePeers && victim.deleted && !slices.ContainsFunc(actors[1:], func(actor *dstActor) bool { return !actor.ready }) {
+					deletePeers = true
+					for _, actor := range actors[1:] {
+						s.schedule(0, "delete peer "+actor.key.String(), actor.delete)
+					}
+				}
+			})
+			Expect(sawAck && deletePeers).To(BeTrue(), s.traceText())
+			Expect(t.workers).To(BeEmpty())
+			Expect(s.aap.backlog.checkDrained()).To(Succeed())
+			s.expectCleanProvider()
+		})
+	})
+
 	It("keeps a received launch queued through timeout, deletion, and restart", func(ctx SpecContext) {
 		replayDSTScenario(ctx, "AAP-backlog-timeout-delete-restart-recovery", func(s *dstSimulation) {
 			transport := newDSTTransport(s)
