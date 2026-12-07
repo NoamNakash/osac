@@ -51,7 +51,12 @@ type dstWorker struct {
 	permit  chan dstCallResult
 	report  chan dstWorkerReport
 	done    chan struct{}
-	pending func(context.Context) func()
+	pending *dstPendingDelivery
+}
+
+type dstPendingDelivery struct {
+	owner dstOwner
+	run   func(context.Context) func()
 }
 
 type dstCallResult struct {
@@ -94,16 +99,18 @@ type dstCall struct {
 // before touching simulator state or granting another permit. An issued call
 // parks the worker until the scheduler explicitly completes or cancels it.
 type dstTransport struct {
-	sim            *dstSimulation
-	workers        map[string]*dstWorker
-	calls          map[int]*dstCall
-	nextID         int
-	deadline       time.Duration
-	responseDelay  time.Duration
-	crashAt        dstCheckpoint
-	launchPlan     *dstLaunchPlan
-	endpoints      map[dstEndpoint]dstEndpointPlan
-	responseDelays map[dstOwner]time.Duration
+	sim              *dstSimulation
+	workers          map[string]*dstWorker
+	calls            map[int]*dstCall
+	nextID           int
+	deadline         time.Duration
+	responseDelay    time.Duration
+	crashAt          dstCheckpoint
+	launchPlan       *dstLaunchPlan
+	endpoints        map[dstEndpoint]dstEndpointPlan
+	responseDelays   map[dstOwner]time.Duration
+	launchPlans      map[dstOwner]dstLaunchPlan
+	deprovisionPlans map[dstOwner]dstLaunchPlan
 }
 
 func newDSTTransport(s *dstSimulation) *dstTransport {
@@ -119,7 +126,7 @@ func (t *dstTransport) deliver(key string, run func(context.Context) func()) err
 
 func (t *dstTransport) deliverActor(key string, owner dstOwner, run func(context.Context) func()) error {
 	if worker := t.workers[key]; worker != nil {
-		worker.pending = run
+		worker.pending = &dstPendingDelivery{owner: owner, run: run}
 		t.sim.record("worker key=%s epoch=%d coalesced", key, worker.epoch)
 		return nil
 	}
@@ -196,10 +203,11 @@ func (t *dstTransport) step(w *dstWorker, result dstCallResult) error {
 		if report.finish != nil {
 			report.finish()
 		}
-		if w.pending != nil {
+		if pending := w.pending; pending != nil {
+			w.pending = nil
 			t.sim.schedule(0, "coalesced reconcile "+w.key, func() {
 				if w.epoch == t.sim.controllerEpoch {
-					if err := t.deliver(w.key, w.pending); err != nil {
+					if err := t.deliverActor(w.key, pending.owner, pending.run); err != nil {
 						t.sim.fail("%v", err)
 					}
 				}
@@ -360,9 +368,25 @@ type dstControlledAAP struct {
 }
 
 func (a *dstControlledAAP) LaunchJobTemplate(ctx context.Context, req aap.LaunchJobTemplateRequest) (*aap.LaunchJobTemplateResponse, error) {
-	if a.transport.launchPlan != nil && req.TemplateName == dstProvision {
+	var plan *dstLaunchPlan
+	if worker, ok := ctx.Value(dstWorkerKey{}).(*dstWorker); ok {
+		switch req.TemplateName {
+		case dstProvision:
+			if actorPlan, exists := a.transport.launchPlans[worker.owner]; exists {
+				plan = &actorPlan
+			}
+		case dstDeprovision:
+			if actorPlan, exists := a.transport.deprovisionPlans[worker.owner]; exists {
+				plan = &actorPlan
+			}
+		}
+	}
+	if plan == nil && req.TemplateName == dstProvision {
+		plan = a.transport.launchPlan
+	}
+	if plan != nil {
 		result := a.transport.suspend(ctx, &dstCall{launch: &dstLaunchRequest{
-			request: req, plan: *a.transport.launchPlan,
+			request: req, plan: *plan,
 		}})
 		return result.response, result.err
 	}

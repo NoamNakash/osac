@@ -42,10 +42,19 @@ var _ = Describe("ComputeInstance DST multi-VM actors", Label(computeInstanceDST
 				actors := dstMultiActors(s, count)
 				s.aap.provisionDelays = make(map[dstOwner]time.Duration, count)
 				transport.responseDelays = make(map[dstOwner]time.Duration, count)
+				transport.launchPlans = make(map[dstOwner]dstLaunchPlan, count)
 				for i, actor := range actors {
-					s.aap.provisionDelays[actor.owner] = time.Duration(3+count-i) * time.Second
-					transport.responseDelays[actor.owner] = time.Duration(count-i) * time.Second
-					s.scheduleOrdered(0, i, "start actor "+actor.key.String(), actor.reconcile)
+					if i == 0 {
+						s.aap.provisionDelays[actor.owner] = 30 * time.Second
+					} else {
+						s.aap.provisionDelays[actor.owner] = time.Duration(3+count-i) * time.Second
+					}
+					plan := dstLaunchPlan{processAfter: time.Duration(i+1) * time.Second, replyAfter: time.Second}
+					if i == 0 {
+						plan.replyAfter = 12 * time.Second
+					}
+					transport.launchPlans[actor.owner] = plan
+					s.scheduleOrdered(time.Duration(i)*time.Millisecond, i, "start actor "+actor.key.String(), actor.reconcile)
 				}
 
 				allReady := func() bool { return slices.ContainsFunc(actors, func(a *dstActor) bool { return !a.ready }) == false }
@@ -109,7 +118,21 @@ var _ = Describe("ComputeInstance DST multi-VM actors", Label(computeInstanceDST
 				Expect(secondResponseAt.Before(firstResponseAt)).To(BeTrue(), s.traceText())
 				firstProvision := s.aap.operations[dstActorJobID(s, actors[0], dstProvision)]
 				secondProvision := s.aap.operations[dstActorJobID(s, actors[1], dstProvision)]
+				Expect(firstProvision.acceptedAt.Before(secondProvision.acceptedAt)).To(BeTrue(), s.traceText())
 				Expect(secondProvision.settledAt.Before(firstProvision.settledAt)).To(BeTrue(), s.traceText())
+				firstLaunch := dstActorLaunch(transport, actors[0], dstProvision)
+				secondLaunch := dstActorLaunch(transport, actors[1], dstProvision)
+				Expect(firstLaunch.owner).To(Equal(actors[0].owner))
+				Expect(secondLaunch.owner).To(Equal(actors[1].owner))
+				Expect(firstLaunch.stage).To(Equal(dstLaunchCommitted))
+				Expect(secondLaunch.stage).To(Equal(dstLaunchCommitted))
+				Expect(firstLaunch.jobID).To(Equal(firstProvision.launch.id))
+				Expect(secondLaunch.jobID).To(Equal(secondProvision.launch.id))
+				Expect(firstLaunch.snapshot.response.JobID).To(Equal(firstProvision.launch.id))
+				Expect(secondLaunch.snapshot.response.JobID).To(Equal(secondProvision.launch.id))
+				Expect(firstLaunch.reply).To(Equal(dstReplyDelivered))
+				Expect(secondLaunch.reply).To(Equal(dstReplyDelivered))
+				Expect(secondLaunch.replyAt.Before(firstLaunch.replyAt)).To(BeTrue(), s.traceText())
 				s.expectCleanProvider()
 			})
 		},
@@ -117,6 +140,108 @@ var _ = Describe("ComputeInstance DST multi-VM actors", Label(computeInstanceDST
 		Entry("four actors", 4),
 		Entry("sixteen actors", 16),
 	)
+
+	It("preserves the non-primary owner when a busy reconcile coalesces into cleanup", func(ctx SpecContext) {
+		replayDSTScenario(ctx, "coalesced-non-primary-owner-launch", func(s *dstSimulation) {
+			transport := newDSTTransport(s)
+			s.transport = transport
+			s.startController()
+			defer func() { Expect(transport.retire()).To(Succeed()) }()
+			actors := dstMultiActors(s, 2)
+			primary, secondary := actors[0], actors[1]
+			primaryPlan := dstLaunchPlan{processAfter: time.Second, replyAfter: time.Second}
+			secondaryPlan := dstLaunchPlan{processAfter: 2 * time.Second, replyAfter: 8 * time.Second}
+			transport.launchPlans = map[dstOwner]dstLaunchPlan{
+				primary.owner:   primaryPlan,
+				secondary.owner: secondaryPlan,
+			}
+			transport.deprovisionPlans = map[dstOwner]dstLaunchPlan{
+				secondary.owner: secondaryPlan,
+			}
+			s.aap.provisionDelays = map[dstOwner]time.Duration{
+				primary.owner:   3 * time.Second,
+				secondary.owner: 10 * time.Second,
+			}
+			s.removeResourcesAfter = 10 * time.Second
+			s.scheduleOrdered(0, 0, "start primary actor", primary.reconcile)
+			s.scheduleOrdered(time.Millisecond, 1, "start secondary actor", secondary.reconcile)
+
+			var initialCall *dstCall
+			var initialWorker *dstWorker
+			var coalescedListCall *dstCall
+			var coalescedCall *dstCall
+			var sawOwnerOnPending bool
+			s.schedule(5*time.Second, "delete secondary while its launch reply is held", func() {
+				initialCall = dstActorLaunchCall(transport, secondary, dstProvision)
+				Expect(initialCall).NotTo(BeNil(), s.traceText())
+				Expect(initialCall.launch.stage).To(Equal(dstLaunchCommitted), s.traceText())
+				Expect(initialCall.clientDone).To(BeFalse(), s.traceText())
+				initialWorker = initialCall.worker
+				Expect(transport.workers[secondary.key.String()]).To(BeIdenticalTo(initialWorker))
+				transport.endpoints = map[dstEndpoint]dstEndpointPlan{
+					dstList: {processAfter: time.Second, replyAfter: 3 * time.Second},
+				}
+				secondary.delete()
+			})
+
+			s.drain(func() {
+				if worker := transport.workers[secondary.key.String()]; worker != nil && worker.pending != nil {
+					Expect(worker.pending.owner).To(Equal(secondary.owner), s.traceText())
+					if worker == initialWorker {
+						sawOwnerOnPending = true
+					}
+				}
+				if initialWorker != nil {
+					for _, call := range transport.calls {
+						if call.endpoint == dstList && call.worker.key == secondary.key.String() &&
+							call.worker != initialWorker {
+							coalescedListCall = call
+						}
+					}
+					select {
+					case <-initialWorker.done:
+						for _, call := range transport.calls {
+							if call.launch != nil && call.launch.request.TemplateName == dstDeprovision &&
+								call.worker.key == secondary.key.String() && call.worker != initialWorker {
+								coalescedCall = call
+							}
+						}
+					default:
+					}
+				}
+			})
+
+			Expect(sawOwnerOnPending).To(BeTrue(), s.traceText())
+			Expect(coalescedListCall).NotTo(BeNil(), "coalesced secondary reconcile did not issue AAP discovery\n%s", s.traceText())
+			Expect(coalescedListCall.worker.owner).To(Equal(secondary.owner))
+			Expect(coalescedListCall.processedAt.Before(coalescedListCall.clientAt)).To(BeTrue(), s.traceText())
+			Expect(coalescedListCall.clientAt.Sub(coalescedListCall.processedAt)).To(Equal(3 * time.Second))
+			Expect(coalescedCall).NotTo(BeNil(), "coalesced secondary reconcile did not issue AAP deprovision\n%s", s.traceText())
+			Expect(initialWorker.done).To(BeClosed())
+			Expect(coalescedCall.worker.owner).To(Equal(secondary.owner))
+			Expect(coalescedCall.launch.owner).To(Equal(secondary.owner))
+			Expect(coalescedCall.launch.request.TemplateName).To(Equal(dstDeprovision))
+			Expect(coalescedCall.launch.plan).To(Equal(secondaryPlan))
+			Expect(coalescedCall.launch.stages[dstLaunchCommitted].Sub(coalescedCall.launch.issued)).To(Equal(secondaryPlan.processAfter + secondaryPlan.settleAfter))
+			Expect(coalescedCall.launch.replyAt.Sub(coalescedCall.launch.snapshotAt)).To(Equal(secondaryPlan.replyAfter))
+			Expect(coalescedCall.launch.snapshot.response.JobID).To(Equal(coalescedCall.launch.jobID))
+			Expect(coalescedCall.launch.reply).To(Equal(dstReplyDelivered))
+			operation := s.aap.operations[coalescedCall.launch.jobID]
+			Expect(operation.owner).To(Equal(secondary.owner))
+			Expect(operation.staged).To(BeIdenticalTo(coalescedCall.launch))
+			Expect(secondary.deleted).To(BeTrue(), s.traceText())
+			Expect(secondary.resources).To(BeEmpty(), s.traceText())
+			Expect(s.aap.canStillCreateFor(secondary.owner)).To(BeFalse(), s.traceText())
+			Expect(primary.ready).To(BeTrue(), s.traceText())
+			dstAssertActorResources(s, primary)
+
+			primary.delete()
+			s.drain(func() {})
+			Expect(primary.deleted).To(BeTrue(), s.traceText())
+			Expect(transport.workers).To(BeEmpty(), s.traceText())
+			s.expectCleanProvider()
+		})
+	})
 
 	It("detects a cross-owner effect when the simulated UID fence is bypassed", func(ctx SpecContext) {
 		replayDSTScenario(ctx, "multi-actor-unsafe-cross-owner-effect", func(s *dstSimulation) {
@@ -194,6 +319,25 @@ func dstActorJobID(s *dstSimulation, actor *dstActor, template string) int {
 	}
 	Fail(fmt.Sprintf("no %s job for actor %s", template, actor.key))
 	return 0
+}
+
+func dstActorLaunch(t *dstTransport, actor *dstActor, template string) *dstLaunchRequest {
+	GinkgoHelper()
+	call := dstActorLaunchCall(t, actor, template)
+	Expect(call).NotTo(BeNil())
+	return call.launch
+}
+
+func dstActorLaunchCall(t *dstTransport, actor *dstActor, template string) *dstCall {
+	GinkgoHelper()
+	var selected *dstCall
+	for _, call := range t.calls {
+		if call.worker.owner == actor.owner && call.launch != nil && call.launch.request.TemplateName == template &&
+			(selected == nil || call.id < selected.id) {
+			selected = call
+		}
+	}
+	return selected
 }
 
 func dstFirstCallResponseAt(transport *dstTransport, actor *dstActor) time.Time {

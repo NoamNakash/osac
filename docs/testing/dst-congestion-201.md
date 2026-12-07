@@ -8,11 +8,18 @@ key.
 
 The profile creates 2, 4 or 16 ComputeInstances across two tenant namespaces.
 The first two actors use the same VM name in distinct workload namespaces.
-Provision responses and resource effects finish in different actor orders.
-The scenarios check job IDs, tenant/API ID/UID ownership, resource keys,
-sentinels, interleaved deletion, worker coalescing and teardown. A negative
-case bypasses the simulated provider's owner/UID guard and expects the
-independent oracle to identify the changed resource.
+The first provision request is accepted before the second, while the second
+response and its resource effects happen before the first. Assertions compare
+each provider job ID, saved response and resource effect with its owner.
+
+A separate case deletes the non-primary actor while its provision response is
+held. The coalesced reconcile performs delayed label discovery and submits
+deprovision. The test checks the pending owner, transport worker, staged
+provider request, accepted operation and actor-specific virtual timing. A
+mutation check confirms it fails when coalesced dispatch falls back to the
+primary actor's owner. A negative ownership case bypasses the simulated
+provider guard and expects the independent oracle to detect the changed
+resource.
 
 Run the focused cases from `osac-operator/`:
 

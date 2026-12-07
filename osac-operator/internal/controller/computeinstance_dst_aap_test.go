@@ -55,13 +55,14 @@ const (
 )
 
 type dstOperation struct {
-	launch    wlLaunch
-	owner     dstOwner
-	actor     *dstActor
-	visibleAt time.Time
-	settledAt time.Time
-	canCreate bool
-	staged    *dstLaunchRequest
+	launch     wlLaunch
+	owner      dstOwner
+	actor      *dstActor
+	visibleAt  time.Time
+	acceptedAt time.Time
+	settledAt  time.Time
+	canCreate  bool
+	staged     *dstLaunchRequest
 }
 
 type dstAAP struct {
@@ -116,10 +117,13 @@ func (a *dstAAP) launch(ctx context.Context, req aap.LaunchJobTemplateRequest, s
 	tenant, _ := annotations[osacTenantKey].(string)
 	owner := dstOwner{apiID: apiID, uid: types.UID(uid), tenant: tenant}
 	actor := a.sim.actorForOwner(owner)
+	if staged != nil && staged.owner != owner {
+		a.sim.fail("provider model: staged launch owner=%+v does not match request owner=%+v", staged.owner, owner)
+	}
 	if network["namespace"] != actor.resourceNS {
 		a.sim.fail("lifecycle invariant: job %d changed resource ownership: owner=%+v namespace=%v", job.id, owner, network["namespace"])
 	}
-	op := &dstOperation{launch: job, owner: owner, actor: actor, visibleAt: a.sim.clock.Now(), staged: staged}
+	op := &dstOperation{launch: job, owner: owner, actor: actor, visibleAt: a.sim.clock.Now(), acceptedAt: a.sim.clock.Now(), staged: staged}
 	a.sim.evidence.accepted = append(a.sim.evidence.accepted, dstAcceptedOperation{
 		id: job.id, owner: owner, creates: job.template == dstProvision,
 	})
