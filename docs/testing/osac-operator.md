@@ -137,6 +137,16 @@ groups these into one removal event and retains its explicit ownership/UID
 assumptions. It does not reproduce every Ansible task boundary or establish
 safety for writes that occur after the modeled removal event.
 
+### Shared AAP request and execution queues
+
+Multi-actor queue scenarios apply independent request-processing and job-
+execution capacities. They cover 4/16-VM bursts, FIFO queue residence,
+label-visible jobs waiting for execution, deletion and restart with a received
+launch still queued, and a List outage while other queued work progresses.
+The full profile description and replay command are in the [shared backlog
+guide](dst-congestion-202.md). The queue limits are simulation inputs and do
+not estimate deployed AAP capacity or latency.
+
 ### Persistence failures
 
 The simulation injects a rejection before commit, a competing resource

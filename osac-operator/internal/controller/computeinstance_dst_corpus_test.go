@@ -169,9 +169,13 @@ func (s *dstSimulation) drainFailure(reason string) error {
 			}
 		}
 	}
-	return fmt.Errorf("%s: scenario=%s seed=%d epoch=%d events=%d/%d virtualTime=%s/%s pendingWork=%d %v pendingFaults=%v pendingRequests=%v pendingCalls=%v workers=%v liveResources=%v createCapableJobs=%v",
+	queues := "disabled"
+	if s.aap.backlog != nil {
+		queues = s.aap.backlog.diagnostics()
+	}
+	return fmt.Errorf("%s: scenario=%s seed=%d epoch=%d events=%d/%d virtualTime=%s/%s pendingWork=%d %v pendingFaults=%v pendingRequests=%v pendingCalls=%v workers=%v queues={%s} liveResources=%v createCapableJobs=%v",
 		reason, s.scenario, s.seed, s.controllerEpoch, s.eventsRun, s.budget.maxEvents, s.clock.Since(s.start), s.budget.maxVirtualTime,
-		len(s.events), pending, s.outstandingFaults(), requests, calls, workers, resources, liveJobs)
+		len(s.events), pending, s.outstandingFaults(), requests, calls, workers, queues, resources, liveJobs)
 }
 
 var _ = Describe("ComputeInstance DST budgets", Label(computeInstanceDSTLabel), func() {

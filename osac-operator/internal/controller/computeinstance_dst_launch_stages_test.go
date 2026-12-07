@@ -60,10 +60,13 @@ type dstLaunchRequest struct {
 	request             aap.LaunchJobTemplateRequest
 	plan                dstLaunchPlan
 	id, epoch, jobID    int
+	requestSequence     int
 	attempt             int32
 	owner               dstOwner
 	label               string
 	issued, deadline    time.Time
+	requestQueuedAt     time.Time
+	requestStartedAt    time.Time
 	stage               dstLaunchStage
 	stages              map[dstLaunchStage]time.Time
 	reply               dstLaunchReply
@@ -189,6 +192,10 @@ func (r *dstLaunchRequest) issue(t *dstTransport, call *dstCall) {
 
 func (r *dstLaunchRequest) release(t *dstTransport, after time.Duration) {
 	s := t.sim
+	if s.aap.backlog != nil {
+		s.aap.backlog.enqueueRequest(r, t, after)
+		return
+	}
 	s.scheduleOrdered(after, r.plan.commitOrder, fmt.Sprintf("process launch call=%d", r.id), func() {
 		r.advance(s, dstLaunchProcessing)
 		s.scheduleOrdered(r.plan.settleAfter, r.plan.commitOrder, fmt.Sprintf("settle launch call=%d", r.id), func() {

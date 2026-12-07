@@ -55,14 +55,17 @@ const (
 )
 
 type dstOperation struct {
-	launch     wlLaunch
-	owner      dstOwner
-	actor      *dstActor
-	visibleAt  time.Time
-	acceptedAt time.Time
-	settledAt  time.Time
-	canCreate  bool
-	staged     *dstLaunchRequest
+	launch             wlLaunch
+	owner              dstOwner
+	actor              *dstActor
+	visibleAt          time.Time
+	acceptedAt         time.Time
+	executionStartedAt time.Time
+	settledAt          time.Time
+	requestSequence    int
+	executionSequence  int
+	canCreate          bool
+	staged             *dstLaunchRequest
 }
 
 type dstAAP struct {
@@ -86,6 +89,7 @@ type dstAAP struct {
 	// Optional delay between late provisioning effects and terminal status.
 	provisionSettlementLag time.Duration
 	provisionDelays        map[dstOwner]time.Duration
+	backlog                *dstAAPBacklog
 }
 
 func (s *dstSimulation) atCheckpoint(checkpoint dstCheckpoint) {
@@ -123,7 +127,12 @@ func (a *dstAAP) launch(ctx context.Context, req aap.LaunchJobTemplateRequest, s
 	if network["namespace"] != actor.resourceNS {
 		a.sim.fail("lifecycle invariant: job %d changed resource ownership: owner=%+v namespace=%v", job.id, owner, network["namespace"])
 	}
-	op := &dstOperation{launch: job, owner: owner, actor: actor, visibleAt: a.sim.clock.Now(), acceptedAt: a.sim.clock.Now(), staged: staged}
+	op := &dstOperation{
+		launch: job, owner: owner, actor: actor, visibleAt: a.sim.clock.Now(), acceptedAt: a.sim.clock.Now(), staged: staged,
+	}
+	if staged != nil {
+		op.requestSequence = staged.requestSequence
+	}
 	a.sim.evidence.accepted = append(a.sim.evidence.accepted, dstAcceptedOperation{
 		id: job.id, owner: owner, creates: job.template == dstProvision,
 	})
@@ -136,7 +145,11 @@ func (a *dstAAP) launch(ctx context.Context, req aap.LaunchJobTemplateRequest, s
 		}
 		op.canCreate = true
 		op.visibleAt = op.visibleAt.Add(a.hideProvisionFor)
-		a.scheduleProvision(op)
+		if a.backlog == nil {
+			a.scheduleProvision(op)
+		} else {
+			a.backlog.enqueueExecution(op)
+		}
 		a.sim.atCheckpoint(dstProvisionAccepted)
 		if a.loseProvisionResponse {
 			a.loseProvisionResponse = false
@@ -147,7 +160,11 @@ func (a *dstAAP) launch(ctx context.Context, req aap.LaunchJobTemplateRequest, s
 		if a.lateProvision && a.canStillCreateFor(owner) {
 			a.sim.fail("deprovision started while an accepted provision could still create resources")
 		}
-		a.scheduleDeprovision(op)
+		if a.backlog == nil {
+			a.scheduleDeprovision(op)
+		} else {
+			a.backlog.enqueueExecution(op)
+		}
 		a.sim.atCheckpoint(dstDeprovisionAccepted)
 	default:
 		a.sim.fail("unexpected job template %q", job.template)

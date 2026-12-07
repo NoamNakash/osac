@@ -417,6 +417,11 @@ func (s *dstSimulation) runEvents(afterEvent func()) (err error) {
 	if len(s.pendingFaults) != 0 {
 		return s.drainFailure("event queue drained before faults ended")
 	}
+	if s.aap.backlog != nil {
+		if err := s.aap.backlog.checkDrained(); err != nil {
+			return s.drainFailure(err.Error())
+		}
+	}
 	if len(s.pendingLaunchReceipts()) != 0 {
 		return s.drainFailure("event queue drained with received provisioning intent")
 	}
