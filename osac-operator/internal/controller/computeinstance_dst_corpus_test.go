@@ -116,9 +116,24 @@ func (s *dstSimulation) recordPhase() {
 // the budget result. Other panics still propagate.
 type dstBudgetStop struct{ err error }
 
-func (s *dstSimulation) consumeTransition(name string) {
-	if s.eventsRun >= s.budget.maxEvents {
+func (s *dstSimulation) globalWorkLimit() int {
+	return max(1, len(s.actors)) * s.budget.maxEvents
+}
+
+func (s *dstSimulation) consumeOwned(owner dstOwner, name string) {
+	if s.eventsRun >= s.globalWorkLimit() {
 		panic(&dstBudgetStop{err: s.budgetFailure("event limit before " + name)})
+	}
+	if owner != (dstOwner{}) {
+		if s.actorWork[owner] >= s.budget.maxEvents {
+			panic(&dstBudgetStop{err: s.budgetFailure(fmt.Sprintf("per-VM event limit owner=%s uid=%s before %s", owner.apiID, owner.uid, name))})
+		}
+		if s.actorWork == nil {
+			s.actorWork = make(map[dstOwner]int)
+		}
+		s.actorWork[owner]++
+	} else {
+		s.sharedWork++
 	}
 	s.eventsRun++
 }
@@ -173,8 +188,13 @@ func (s *dstSimulation) drainFailure(reason string) error {
 	if s.aap.backlog != nil {
 		queues = s.aap.backlog.diagnostics()
 	}
-	return fmt.Errorf("%s: scenario=%s seed=%d epoch=%d events=%d/%d virtualTime=%s/%s pendingWork=%d %v pendingFaults=%v pendingRequests=%v pendingCalls=%v workers=%v queues={%s} liveResources=%v createCapableJobs=%v",
-		reason, s.scenario, s.seed, s.controllerEpoch, s.eventsRun, s.budget.maxEvents, s.clock.Since(s.start), s.budget.maxVirtualTime,
+	work := make([]string, 0, len(s.actorWork))
+	for owner, used := range s.actorWork {
+		work = append(work, fmt.Sprintf("%s/%s/%s=%d/%d", owner.tenant, owner.apiID, owner.uid, used, s.budget.maxEvents))
+	}
+	slices.Sort(work)
+	return fmt.Errorf("%s: scenario=%s seed=%d epoch=%d events=%d/%d sharedWork=%d actorWork=%v virtualTime=%s/%s pendingWork=%d %v pendingFaults=%v pendingRequests=%v pendingCalls=%v workers=%v queues={%s} liveResources=%v createCapableJobs=%v",
+		reason, s.scenario, s.seed, s.controllerEpoch, s.eventsRun, s.globalWorkLimit(), s.sharedWork, work, s.clock.Since(s.start), s.budget.maxVirtualTime,
 		len(s.events), pending, s.outstandingFaults(), requests, calls, workers, queues, resources, liveJobs)
 }
 

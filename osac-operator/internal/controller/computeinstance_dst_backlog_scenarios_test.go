@@ -74,8 +74,8 @@ var _ = Describe("ComputeInstance DST shared AAP backlog", Label(computeInstance
 				maxActiveRequests, maxActiveExecutions := 0, 0
 				s.drain(func() {
 					backlog := s.aap.backlog
-					Expect(backlog.activeRequests).To(BeNumerically("<=", requestSlots), s.traceText())
-					Expect(backlog.activeExecutions).To(BeNumerically("<=", executionSlots), s.traceText())
+					Expect(backlog.activeRequests).To(BeNumerically("<=", requestSlots), s.traceText)
+					Expect(backlog.activeExecutions).To(BeNumerically("<=", executionSlots), s.traceText)
 					maxActiveRequests = max(maxActiveRequests, backlog.activeRequests)
 					maxActiveExecutions = max(maxActiveExecutions, backlog.activeExecutions)
 					for _, queued := range backlog.executionQueue {
@@ -88,8 +88,8 @@ var _ = Describe("ComputeInstance DST shared AAP backlog", Label(computeInstance
 						visible := slices.ContainsFunc(jobs, func(job aap.Job) bool {
 							return job.ID == op.launch.id && job.Status == "pending"
 						})
-						Expect(visible).To(BeTrue(), s.traceText())
-						Expect(op.executionStartedAt.IsZero()).To(BeTrue(), s.traceText())
+						Expect(visible).To(BeTrue(), s.traceText)
+						Expect(op.executionStartedAt.IsZero()).To(BeTrue(), s.traceText)
 						waitingJobsObserved[op.launch.id] = true
 					}
 					if !deleteScheduled && slices.ContainsFunc(actors, func(actor *dstActor) bool { return !actor.ready }) == false {
@@ -100,12 +100,12 @@ var _ = Describe("ComputeInstance DST shared AAP backlog", Label(computeInstance
 					}
 				})
 
-				Expect(deleteScheduled).To(BeTrue(), s.traceText())
-				Expect(maxActiveRequests).To(Equal(requestSlots), s.traceText())
-				Expect(maxActiveExecutions).To(Equal(executionSlots), s.traceText())
-				Expect(s.aap.backlog.maxRequestDepth).To(BeNumerically(">", 0), s.traceText())
-				Expect(s.aap.backlog.maxExecutionDepth).To(BeNumerically(">", 0), s.traceText())
-				Expect(waitingJobsObserved).NotTo(BeEmpty(), s.traceText())
+				Expect(deleteScheduled).To(BeTrue(), s.traceText)
+				Expect(maxActiveRequests).To(Equal(requestSlots), s.traceText)
+				Expect(maxActiveExecutions).To(Equal(executionSlots), s.traceText)
+				Expect(s.aap.backlog.maxRequestDepth).To(BeNumerically(">", 0), s.traceText)
+				Expect(s.aap.backlog.maxExecutionDepth).To(BeNumerically(">", 0), s.traceText)
+				Expect(waitingJobsObserved).NotTo(BeEmpty(), s.traceText)
 				provisions := dstActorOperations(s, actors, dstProvision)
 				Expect(provisions).To(HaveLen(count))
 				for _, op := range provisions {
@@ -121,7 +121,7 @@ var _ = Describe("ComputeInstance DST shared AAP backlog", Label(computeInstance
 					return op.executionStartedAt
 				})
 				Expect(s.aap.backlog.checkDrained()).To(Succeed())
-				Expect(transport.workers).To(BeEmpty(), s.traceText())
+				Expect(transport.workers).To(BeEmpty(), s.traceText)
 				s.expectCleanProvider()
 			})
 		},
@@ -166,7 +166,7 @@ var _ = Describe("ComputeInstance DST shared AAP backlog", Label(computeInstance
 					s.schedule(0, "delete recovered actor", actor.delete)
 				}
 			})
-			Expect(actor.deleted).To(BeTrue(), s.traceText())
+			Expect(actor.deleted).To(BeTrue(), s.traceText)
 			Expect(backlog.checkDrained()).To(Succeed())
 			s.expectCleanProvider()
 		})
@@ -228,7 +228,7 @@ var _ = Describe("ComputeInstance DST shared AAP backlog", Label(computeInstance
 					call := calls[0]
 					if !call.processedAt.IsZero() {
 						Expect(call.worker.owner).To(Equal(victim.owner))
-						Expect(s.aap.canStillCreateFor(victim.owner)).To(BeTrue(), s.traceText())
+						Expect(s.aap.canStillCreateFor(victim.owner)).To(BeTrue(), s.traceText)
 						Expect(s.actorInstance(victim.owner).Finalizers).To(ContainElement(osacComputeInstanceFinalizer))
 						if call.clientDone {
 							Expect(sawHeld).To(BeTrue())
@@ -247,7 +247,7 @@ var _ = Describe("ComputeInstance DST shared AAP backlog", Label(computeInstance
 					}
 				}
 			})
-			Expect(sawAck && deletePeers).To(BeTrue(), s.traceText())
+			Expect(sawAck && deletePeers).To(BeTrue(), s.traceText)
 			Expect(t.workers).To(BeEmpty())
 			Expect(s.aap.backlog.checkDrained()).To(Succeed())
 			s.expectCleanProvider()
@@ -285,36 +285,36 @@ var _ = Describe("ComputeInstance DST shared AAP backlog", Label(computeInstance
 						break
 					}
 				}
-				Expect(secondaryCall).NotTo(BeNil(), s.traceText())
+				Expect(secondaryCall).NotTo(BeNil(), s.traceText)
 				Expect(secondaryCall.launch.stage).To(Equal(dstLaunchQueued))
 				Expect(secondaryCall.clientDone).To(BeFalse())
 				Expect(s.aap.operations).To(BeEmpty())
 
 				jobs, err := s.aap.ListJobsByLabel(s.ctx, secondaryCall.launch.label)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(jobs).To(BeEmpty(), s.traceText())
+				Expect(jobs).To(BeEmpty(), s.traceText)
 				s.record("successful empty discovery while owner=%s request remains queued", actors[1].owner.apiID)
 				actors[1].delete()
 			})
 			s.schedule(31*time.Second, "restart after the secondary client deadline", func() {
-				Expect(secondaryCall).NotTo(BeNil(), s.traceText())
-				Expect(secondaryCall.clientDone).To(BeTrue(), s.traceText())
+				Expect(secondaryCall).NotTo(BeNil(), s.traceText)
+				Expect(secondaryCall.clientDone).To(BeTrue(), s.traceText)
 				Expect(secondaryCall.clientErr).To(MatchError(context.DeadlineExceeded))
 				Expect(secondaryCall.launch.stage).To(Equal(dstLaunchQueued))
-				Expect(s.aap.operations).To(BeEmpty(), s.traceText())
-				Expect(dstOwnerHasFinalizer(s.actorInstance(actors[1].owner), actors[1].owner)).To(BeTrue(), s.traceText())
+				Expect(s.aap.operations).To(BeEmpty(), s.traceText)
+				Expect(dstOwnerHasFinalizer(s.actorInstance(actors[1].owner), actors[1].owner)).To(BeTrue(), s.traceText)
 				s.startController()
 				Expect(secondaryCall.worker.done).To(BeClosed())
 				queued := slices.ContainsFunc(backlog.requestQueue, func(entry *dstQueuedLaunch) bool {
 					return entry.request == secondaryCall.launch && entry.request.owner == actors[1].owner
 				})
-				Expect(queued).To(BeTrue(), s.traceText())
+				Expect(queued).To(BeTrue(), s.traceText)
 				Expect(s.pendingLaunchReceipts()).NotTo(BeEmpty())
 				Expect(dstOwnerHasFinalizer(s.actorInstance(actors[1].owner), actors[1].owner)).To(BeTrue())
 
 				jobs, err := s.aap.ListJobsByLabel(s.ctx, secondaryCall.launch.label)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(jobs).To(BeEmpty(), s.traceText())
+				Expect(jobs).To(BeEmpty(), s.traceText)
 				Expect(backlog.recoverRequests(1)).To(Succeed())
 				for _, actor := range actors {
 					s.schedule(0, "reconcile actor after server restart "+actor.key.String(), actor.reconcile)
@@ -330,28 +330,28 @@ var _ = Describe("ComputeInstance DST shared AAP backlog", Label(computeInstance
 					return
 				}
 				for _, operation := range provisions {
-					Expect(operation.executionStartedAt.IsZero()).To(BeTrue(), s.traceText())
+					Expect(operation.executionStartedAt.IsZero()).To(BeTrue(), s.traceText)
 					jobs, err := s.aap.ListJobsByLabel(s.ctx, operation.launch.label)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(slices.ContainsFunc(jobs, func(job aap.Job) bool {
 						return job.ID == operation.launch.id && job.Status == "pending"
-					})).To(BeTrue(), s.traceText())
+					})).To(BeTrue(), s.traceText)
 				}
 				s.record("all committed provisioning jobs are label-visible while execution capacity remains paused")
 				Expect(backlog.recoverExecutions(1)).To(Succeed())
 				recoveredExecutions = true
 			})
 
-			Expect(secondaryCall).NotTo(BeNil(), s.traceText())
+			Expect(secondaryCall).NotTo(BeNil(), s.traceText)
 			Expect(secondaryCall.clientErr).To(MatchError(context.DeadlineExceeded))
-			Expect(actors[0].ready).To(BeTrue(), s.traceText())
-			Expect(actors[0].resources).To(HaveLen(5), s.traceText())
-			Expect(actors[1].deleted).To(BeTrue(), s.traceText())
-			Expect(actors[1].resources).To(BeEmpty(), s.traceText())
-			Expect(recoveredExecutions).To(BeTrue(), s.traceText())
+			Expect(actors[0].ready).To(BeTrue(), s.traceText)
+			Expect(actors[0].resources).To(HaveLen(5), s.traceText)
+			Expect(actors[1].deleted).To(BeTrue(), s.traceText)
+			Expect(actors[1].resources).To(BeEmpty(), s.traceText)
+			Expect(recoveredExecutions).To(BeTrue(), s.traceText)
 			Expect(backlog.checkDrained()).To(Succeed())
-			Expect(transport.workers).To(BeEmpty(), s.traceText())
-			Expect(s.aap.canStillCreateFor(actors[1].owner)).To(BeFalse(), s.traceText())
+			Expect(transport.workers).To(BeEmpty(), s.traceText)
+			Expect(s.aap.canStillCreateFor(actors[1].owner)).To(BeFalse(), s.traceText)
 		})
 	})
 
@@ -402,19 +402,19 @@ var _ = Describe("ComputeInstance DST shared AAP backlog", Label(computeInstance
 					firstSettled = first.settledAt
 				}
 				if !outageReleasedFlag && !firstSettled.IsZero() {
-					Expect(firstSettled.After(outageStarted)).To(BeTrue(), s.traceText())
-					Expect(actors[1].ready).To(BeFalse(), s.traceText())
+					Expect(firstSettled.After(outageStarted)).To(BeTrue(), s.traceText)
+					Expect(actors[1].ready).To(BeFalse(), s.traceText)
 				}
 			})
 
-			Expect(sawListError).To(BeTrue(), s.traceText())
-			Expect(outageReleasedFlag).To(BeTrue(), s.traceText())
-			Expect(firstSettled.After(outageStarted) && firstSettled.Before(outageReleased)).To(BeTrue(), s.traceText())
-			Expect(actors[0].ready).To(BeTrue(), s.traceText())
-			Expect(actors[0].resources).To(HaveLen(5), s.traceText())
-			Expect(actors[1].deleted).To(BeTrue(), s.traceText())
-			Expect(actors[1].resources).To(BeEmpty(), s.traceText())
-			Expect(s.aap.canStillCreateFor(actors[1].owner)).To(BeFalse(), s.traceText())
+			Expect(sawListError).To(BeTrue(), s.traceText)
+			Expect(outageReleasedFlag).To(BeTrue(), s.traceText)
+			Expect(firstSettled.After(outageStarted) && firstSettled.Before(outageReleased)).To(BeTrue(), s.traceText)
+			Expect(actors[0].ready).To(BeTrue(), s.traceText)
+			Expect(actors[0].resources).To(HaveLen(5), s.traceText)
+			Expect(actors[1].deleted).To(BeTrue(), s.traceText)
+			Expect(actors[1].resources).To(BeEmpty(), s.traceText)
+			Expect(s.aap.canStillCreateFor(actors[1].owner)).To(BeFalse(), s.traceText)
 			Expect(s.aap.backlog.checkDrained()).To(Succeed())
 		})
 	})

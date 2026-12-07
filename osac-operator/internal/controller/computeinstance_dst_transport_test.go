@@ -130,7 +130,7 @@ func (t *dstTransport) deliverActor(key string, owner dstOwner, run func(context
 		t.sim.record("worker key=%s epoch=%d coalesced", key, worker.epoch)
 		return nil
 	}
-	t.sim.consumeTransition("worker start " + key)
+	t.sim.consumeOwned(owner, "worker start "+key)
 	ctx, cancel := context.WithCancel(t.sim.ctx)
 	worker := &dstWorker{
 		key: key, owner: owner, epoch: t.sim.controllerEpoch, cancel: cancel,
@@ -205,7 +205,7 @@ func (t *dstTransport) step(w *dstWorker, result dstCallResult) error {
 		}
 		if pending := w.pending; pending != nil {
 			w.pending = nil
-			t.sim.schedule(0, "coalesced reconcile "+w.key, func() {
+			t.sim.scheduleOwned(pending.owner, 0, 0, "coalesced reconcile "+w.key, func() {
 				if w.epoch == t.sim.controllerEpoch {
 					if err := t.deliverActor(w.key, pending.owner, pending.run); err != nil {
 						t.sim.fail("%v", err)
@@ -233,13 +233,13 @@ func (t *dstTransport) issue(call *dstCall) {
 		if ownerDelay, ok := t.responseDelays[call.worker.owner]; ok {
 			delay = ownerDelay
 		}
-		t.sim.schedule(delay, fmt.Sprintf("response call=%d", call.id), func() {
+		t.sim.scheduleOwned(call.worker.owner, delay, 0, fmt.Sprintf("response call=%d", call.id), func() {
 			if err := t.respond(call.id); err != nil {
 				t.sim.fail("%v", err)
 			}
 		})
 	}
-	t.sim.schedule(t.deadline, fmt.Sprintf("deadline call=%d", call.id), func() {
+	t.sim.scheduleOwned(call.worker.owner, t.deadline, 0, fmt.Sprintf("deadline call=%d", call.id), func() {
 		if !call.clientDone && call.worker.epoch == t.sim.controllerEpoch {
 			if err := t.complete(call.id, dstCallResult{err: context.DeadlineExceeded}); err != nil {
 				t.sim.fail("%v", err)
@@ -254,7 +254,7 @@ func (t *dstTransport) issueEndpoint(call *dstCall) {
 	plan := t.endpoints[call.endpoint]
 	s := t.sim
 	s.record("call=%d endpoint=%s target=%s queued", call.id, call.endpoint, call.target)
-	s.schedule(plan.processAfter, fmt.Sprintf("process %s call=%d", call.endpoint, call.id), func() {
+	s.scheduleOwned(call.worker.owner, plan.processAfter, 0, fmt.Sprintf("process %s call=%d", call.endpoint, call.id), func() {
 		call.processedAt = s.clock.Now()
 		if err := t.endpoints[call.endpoint].err; err != nil {
 			call.snapshot.err = err
@@ -268,7 +268,7 @@ func (t *dstTransport) issueEndpoint(call *dstCall) {
 			s.record("call=%d list snapshot job=%d status=%s", call.id, job.ID, job.Status)
 		}
 		s.record("call=%d endpoint=%s processed results=%d error=%v", call.id, call.endpoint, len(call.snapshot.jobs), call.snapshot.err)
-		s.schedule(plan.replyAfter, fmt.Sprintf("deliver %s call=%d", call.endpoint, call.id), func() {
+		s.scheduleOwned(call.worker.owner, plan.replyAfter, 0, fmt.Sprintf("deliver %s call=%d", call.endpoint, call.id), func() {
 			// The pending server callback marks the unreleased response
 			// until delivery, even after provider work has completed.
 			call.server = nil
@@ -311,7 +311,7 @@ func (t *dstTransport) complete(id int, result dstCallResult) error {
 	if call.clientDone {
 		return fmt.Errorf("duplicate client completion call=%d", id)
 	}
-	t.sim.consumeTransition("worker resume " + call.worker.key)
+	t.sim.consumeOwned(call.worker.owner, "worker resume "+call.worker.key)
 	call.clientDone = true
 	call.clientAt = t.sim.clock.Now()
 	call.clientErr = result.err

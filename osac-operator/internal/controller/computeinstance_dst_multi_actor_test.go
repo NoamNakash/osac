@@ -86,7 +86,7 @@ var _ = Describe("ComputeInstance DST multi-VM actors", Label(computeInstanceDST
 					if count > 1 && firstDeleteScheduled && actors[0].deleted && !remainingDeleteScheduled {
 						remainingDeleteScheduled = true
 						for _, actor := range actors[1:] {
-							Expect(actor.ready).To(BeTrue(), s.traceText())
+							Expect(actor.ready).To(BeTrue(), s.traceText)
 							dstAssertActorResources(s, actor)
 						}
 						for _, actor := range actors[1:] {
@@ -95,31 +95,31 @@ var _ = Describe("ComputeInstance DST multi-VM actors", Label(computeInstanceDST
 					}
 				})
 
-				Expect(firstDeleteScheduled).To(BeTrue(), s.traceText())
-				Expect(coalesced && sawTwoWorkers).To(BeTrue(), s.traceText())
-				Expect(strings.Contains(s.traceText(), "coalesced")).To(BeTrue(), s.traceText())
-				Expect(actors[0].deleted).To(BeTrue(), s.traceText())
+				Expect(firstDeleteScheduled).To(BeTrue(), s.traceText)
+				Expect(coalesced && sawTwoWorkers).To(BeTrue(), s.traceText)
+				Expect(strings.Contains(s.traceText(), "coalesced")).To(BeTrue(), s.traceText)
+				Expect(actors[0].deleted).To(BeTrue(), s.traceText)
 				if count > 1 {
 					Expect(slices.ContainsFunc(actors[1:], func(a *dstActor) bool { return a.deleted })).To(BeTrue())
 				}
 				for _, actor := range actors {
-					Expect(actor.resources).To(BeEmpty(), s.traceText())
-					Expect(actor.deleted).To(BeTrue(), s.traceText())
-					Expect(s.aap.canStillCreateFor(actor.owner)).To(BeFalse(), s.traceText())
+					Expect(actor.resources).To(BeEmpty(), s.traceText)
+					Expect(actor.deleted).To(BeTrue(), s.traceText)
+					Expect(s.aap.canStillCreateFor(actor.owner)).To(BeFalse(), s.traceText)
 					provisionID := dstActorJobID(s, actor, dstProvision)
 					Expect(provisionID).To(BeNumerically(">", 0))
 					Expect(s.aap.operations[provisionID].owner).To(Equal(actor.owner))
 				}
 				Expect(actors[0].vmName).To(Equal(actors[1].vmName))
 				Expect(actors[0].resourceNS).NotTo(Equal(actors[1].resourceNS))
-				Expect(transport.workers).To(BeEmpty(), s.traceText())
+				Expect(transport.workers).To(BeEmpty(), s.traceText)
 				firstResponseAt = dstFirstCallResponseAt(transport, actors[0])
 				secondResponseAt = dstFirstCallResponseAt(transport, actors[1])
-				Expect(secondResponseAt.Before(firstResponseAt)).To(BeTrue(), s.traceText())
+				Expect(secondResponseAt.Before(firstResponseAt)).To(BeTrue(), s.traceText)
 				firstProvision := s.aap.operations[dstActorJobID(s, actors[0], dstProvision)]
 				secondProvision := s.aap.operations[dstActorJobID(s, actors[1], dstProvision)]
-				Expect(firstProvision.acceptedAt.Before(secondProvision.acceptedAt)).To(BeTrue(), s.traceText())
-				Expect(secondProvision.settledAt.Before(firstProvision.settledAt)).To(BeTrue(), s.traceText())
+				Expect(firstProvision.acceptedAt.Before(secondProvision.acceptedAt)).To(BeTrue(), s.traceText)
+				Expect(secondProvision.settledAt.Before(firstProvision.settledAt)).To(BeTrue(), s.traceText)
 				firstLaunch := dstActorLaunch(transport, actors[0], dstProvision)
 				secondLaunch := dstActorLaunch(transport, actors[1], dstProvision)
 				Expect(firstLaunch.owner).To(Equal(actors[0].owner))
@@ -132,7 +132,7 @@ var _ = Describe("ComputeInstance DST multi-VM actors", Label(computeInstanceDST
 				Expect(secondLaunch.snapshot.response.JobID).To(Equal(secondProvision.launch.id))
 				Expect(firstLaunch.reply).To(Equal(dstReplyDelivered))
 				Expect(secondLaunch.reply).To(Equal(dstReplyDelivered))
-				Expect(secondLaunch.replyAt.Before(firstLaunch.replyAt)).To(BeTrue(), s.traceText())
+				Expect(secondLaunch.replyAt.Before(firstLaunch.replyAt)).To(BeTrue(), s.traceText)
 				s.expectCleanProvider()
 			})
 		},
@@ -173,9 +173,9 @@ var _ = Describe("ComputeInstance DST multi-VM actors", Label(computeInstanceDST
 			var sawOwnerOnPending bool
 			s.schedule(5*time.Second, "delete secondary while its launch reply is held", func() {
 				initialCall = dstActorLaunchCall(transport, secondary, dstProvision)
-				Expect(initialCall).NotTo(BeNil(), s.traceText())
-				Expect(initialCall.launch.stage).To(Equal(dstLaunchCommitted), s.traceText())
-				Expect(initialCall.clientDone).To(BeFalse(), s.traceText())
+				Expect(initialCall).NotTo(BeNil(), s.traceText)
+				Expect(initialCall.launch.stage).To(Equal(dstLaunchCommitted), s.traceText)
+				Expect(initialCall.clientDone).To(BeFalse(), s.traceText)
 				initialWorker = initialCall.worker
 				Expect(transport.workers[secondary.key.String()]).To(BeIdenticalTo(initialWorker))
 				transport.endpoints = map[dstEndpoint]dstEndpointPlan{
@@ -186,7 +186,7 @@ var _ = Describe("ComputeInstance DST multi-VM actors", Label(computeInstanceDST
 
 			s.drain(func() {
 				if worker := transport.workers[secondary.key.String()]; worker != nil && worker.pending != nil {
-					Expect(worker.pending.owner).To(Equal(secondary.owner), s.traceText())
+					Expect(worker.pending.owner).To(Equal(secondary.owner), s.traceText)
 					if worker == initialWorker {
 						sawOwnerOnPending = true
 					}
@@ -211,12 +211,12 @@ var _ = Describe("ComputeInstance DST multi-VM actors", Label(computeInstanceDST
 				}
 			})
 
-			Expect(sawOwnerOnPending).To(BeTrue(), s.traceText())
-			Expect(coalescedListCall).NotTo(BeNil(), "coalesced secondary reconcile did not issue AAP discovery\n%s", s.traceText())
+			Expect(sawOwnerOnPending).To(BeTrue(), s.traceText)
+			Expect(coalescedListCall).NotTo(BeNil(), "coalesced secondary reconcile did not issue AAP discovery\n%s", s.traceText)
 			Expect(coalescedListCall.worker.owner).To(Equal(secondary.owner))
-			Expect(coalescedListCall.processedAt.Before(coalescedListCall.clientAt)).To(BeTrue(), s.traceText())
+			Expect(coalescedListCall.processedAt.Before(coalescedListCall.clientAt)).To(BeTrue(), s.traceText)
 			Expect(coalescedListCall.clientAt.Sub(coalescedListCall.processedAt)).To(Equal(3 * time.Second))
-			Expect(coalescedCall).NotTo(BeNil(), "coalesced secondary reconcile did not issue AAP deprovision\n%s", s.traceText())
+			Expect(coalescedCall).NotTo(BeNil(), "coalesced secondary reconcile did not issue AAP deprovision\n%s", s.traceText)
 			Expect(initialWorker.done).To(BeClosed())
 			Expect(coalescedCall.worker.owner).To(Equal(secondary.owner))
 			Expect(coalescedCall.launch.owner).To(Equal(secondary.owner))
@@ -229,16 +229,16 @@ var _ = Describe("ComputeInstance DST multi-VM actors", Label(computeInstanceDST
 			operation := s.aap.operations[coalescedCall.launch.jobID]
 			Expect(operation.owner).To(Equal(secondary.owner))
 			Expect(operation.staged).To(BeIdenticalTo(coalescedCall.launch))
-			Expect(secondary.deleted).To(BeTrue(), s.traceText())
-			Expect(secondary.resources).To(BeEmpty(), s.traceText())
-			Expect(s.aap.canStillCreateFor(secondary.owner)).To(BeFalse(), s.traceText())
-			Expect(primary.ready).To(BeTrue(), s.traceText())
+			Expect(secondary.deleted).To(BeTrue(), s.traceText)
+			Expect(secondary.resources).To(BeEmpty(), s.traceText)
+			Expect(s.aap.canStillCreateFor(secondary.owner)).To(BeFalse(), s.traceText)
+			Expect(primary.ready).To(BeTrue(), s.traceText)
 			dstAssertActorResources(s, primary)
 
 			primary.delete()
 			s.drain(func() {})
-			Expect(primary.deleted).To(BeTrue(), s.traceText())
-			Expect(transport.workers).To(BeEmpty(), s.traceText())
+			Expect(primary.deleted).To(BeTrue(), s.traceText)
+			Expect(transport.workers).To(BeEmpty(), s.traceText)
 			s.expectCleanProvider()
 		})
 	})
@@ -301,7 +301,7 @@ func dstAddActorSentinel(s *dstSimulation, actor *dstActor, id int) {
 
 func dstAssertActorResources(s *dstSimulation, actor *dstActor) {
 	GinkgoHelper()
-	Expect(actor.resources).To(HaveLen(5), s.traceText())
+	Expect(actor.resources).To(HaveLen(5), s.traceText)
 	for _, resource := range actor.resources {
 		Expect(resource.GetNamespace()).To(Equal(actor.resourceNS))
 		Expect(resource.GetLabels()[computeInstanceIDVMLabel]).To(Equal(actor.owner.apiID))

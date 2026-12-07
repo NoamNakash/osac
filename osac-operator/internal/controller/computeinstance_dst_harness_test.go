@@ -83,6 +83,7 @@ func (c dstCluster) GetClient() client.Client    { return c.cached }
 func (c dstCluster) GetAPIReader() client.Reader { return c.authoritative }
 
 type dstEvent struct {
+	owner dstOwner
 	at    time.Time
 	order int
 	name  string
@@ -96,6 +97,8 @@ type dstSimulation struct {
 	rng                  *rand.Rand
 	events               []dstEvent
 	eventsRun            int
+	actorWork            map[dstOwner]int
+	sharedWork           int
 	scenario             string
 	seed                 uint64
 	budget               dstBudget
@@ -271,7 +274,7 @@ func (a *dstActor) reconcileFinished(epoch int, result reconcile.Result, err err
 		}
 		delay := a.retryDelay
 		a.retryDelay = min(2*a.retryDelay, 8*time.Second)
-		s.schedule(delay, "actor retry "+a.key.String(), func() {
+		s.scheduleOwned(a.owner, delay, 0, "actor retry "+a.key.String(), func() {
 			if epoch == s.controllerEpoch {
 				a.reconcile()
 			}
@@ -279,7 +282,7 @@ func (a *dstActor) reconcileFinished(epoch int, result reconcile.Result, err err
 	default:
 		a.retryDelay = 0
 		if result.RequeueAfter > 0 {
-			s.schedule(result.RequeueAfter, "actor poll "+a.key.String(), func() {
+			s.scheduleOwned(a.owner, result.RequeueAfter, 0, "actor poll "+a.key.String(), func() {
 				if epoch == s.controllerEpoch {
 					a.reconcile()
 				}
@@ -360,7 +363,11 @@ func (s *dstSimulation) schedule(delay time.Duration, name string, run func()) {
 }
 
 func (s *dstSimulation) scheduleOrdered(delay time.Duration, order int, name string, run func()) {
-	s.events = append(s.events, dstEvent{at: s.clock.Now().Add(delay), order: order, name: name, run: run})
+	s.scheduleOwned(dstOwner{}, delay, order, name, run)
+}
+
+func (s *dstSimulation) scheduleOwned(owner dstOwner, delay time.Duration, order int, name string, run func()) {
+	s.events = append(s.events, dstEvent{owner: owner, at: s.clock.Now().Add(delay), order: order, name: name, run: run})
 }
 
 func (s *dstSimulation) drain(afterEvent func()) {
@@ -388,7 +395,7 @@ func (s *dstSimulation) runEvents(afterEvent func()) (err error) {
 			}
 			return cmp.Compare(a.order, b.order)
 		})
-		if s.eventsRun >= s.budget.maxEvents {
+		if s.eventsRun >= s.globalWorkLimit() {
 			return s.budgetFailure("event limit")
 		}
 		if s.events[0].at.Sub(s.start) > s.budget.maxVirtualTime {
@@ -400,9 +407,9 @@ func (s *dstSimulation) runEvents(afterEvent func()) (err error) {
 		}
 		i := s.rng.IntN(tied)
 		e := s.events[i]
+		s.consumeOwned(e.owner, e.name)
 		s.events = slices.Delete(s.events, i, i+1)
 		s.clock.SetTime(e.at)
-		s.eventsRun++
 		s.record("event=%s", e.name)
 		e.run()
 		s.observe()

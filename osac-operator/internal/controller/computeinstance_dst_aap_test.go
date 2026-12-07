@@ -253,12 +253,12 @@ func (a *dstAAP) scheduleProvision(op *dstOperation) {
 	}
 	if a.lateProvision {
 		createAfter = 35 * time.Second
-		s.schedule(0, "provision job starts", func() {
+		s.scheduleOwned(op.owner, 0, 0, "provision job starts", func() {
 			a.requireCommitted(op)
 			a.setJobStatus(id, "running")
 		})
 	} else {
-		s.schedule(time.Second, "provision job completes", func() {
+		s.scheduleOwned(op.owner, time.Second, 0, "provision job completes", func() {
 			// The synchronous pilot publishes success early to exercise
 			// cleanup races. Staged jobs report success with their effects.
 			if op.canCreate && op.staged == nil {
@@ -266,7 +266,7 @@ func (a *dstAAP) scheduleProvision(op *dstOperation) {
 			}
 		})
 	}
-	s.schedule(createAfter, "provider creates resources", func() {
+	s.scheduleOwned(op.owner, createAfter, 0, "provider creates resources", func() {
 		if !op.canCreate {
 			return
 		}
@@ -284,13 +284,13 @@ func (a *dstAAP) scheduleProvision(op *dstOperation) {
 			a.setJobStatus(id, "successful")
 			s.record("provision terminal job=%s owner=%s", id, op.owner.apiID)
 			if s.transport == nil && op.actor == s.actors[s.key] {
-				s.schedule(0, "VM ready observation", s.reconcile)
+				s.scheduleOwned(op.owner, 0, 0, "VM ready observation", s.reconcile)
 			} else {
-				s.schedule(0, "VM ready observation "+op.actor.key.String(), op.actor.reconcile)
+				s.scheduleOwned(op.owner, 0, 0, "VM ready observation "+op.actor.key.String(), op.actor.reconcile)
 			}
 		}
 		if a.provisionSettlementLag > 0 {
-			s.schedule(a.provisionSettlementLag, "provision job becomes terminal", settle)
+			s.scheduleOwned(op.owner, a.provisionSettlementLag, 0, "provision job becomes terminal", settle)
 		} else {
 			settle()
 		}
@@ -302,16 +302,16 @@ func (a *dstAAP) scheduleDeprovision(op *dstOperation) {
 	id := strconv.Itoa(op.launch.id)
 	if a.failDeprovision > 0 {
 		a.failDeprovision--
-		s.schedule(time.Second, "deprovision job fails", func() {
+		s.scheduleOwned(op.owner, time.Second, 0, "deprovision job fails", func() {
 			a.setJobStatus(id, "failed")
 			s.record("deprovision terminal job=%s status=failed", id)
 		})
 		return
 	}
-	s.schedule(time.Second, "deprovision job completes", func() {
+	s.scheduleOwned(op.owner, time.Second, 0, "deprovision job completes", func() {
 		a.setJobStatus(id, "successful")
 	})
-	s.schedule(s.removeResourcesAfter, "provider removes resources", func() {
+	s.scheduleOwned(op.owner, s.removeResourcesAfter, 0, "provider removes resources", func() {
 		// The real delete playbook queries resources during execution, after
 		// job acceptance. Discover current targets from the store, not the
 		// cleanup ledger, so late-created resources remain visible.

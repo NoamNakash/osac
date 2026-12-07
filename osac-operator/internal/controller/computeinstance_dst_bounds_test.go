@@ -111,3 +111,46 @@ var _ = Describe("ComputeInstance DST congestion oracle and bounds", Label(compu
 		})
 	})
 })
+
+var _ = Describe("ComputeInstance DST shared bounds", Label(computeInstanceDSTLabel), func() {
+	It("rejects excess actor work while shared capacity remains", func(ctx SpecContext) {
+		replayDSTScenario(ctx, "per-VM-limit-in-shared-world", func(s *dstSimulation) {
+			actors := dstMultiActors(s, 2)
+			s.budget.maxEvents = 2
+			for i := range 3 {
+				s.scheduleOwned(actors[1].owner, time.Duration(i)*time.Second, 0, "secondary work", func() {})
+			}
+			err := s.runEvents(func() {})
+			Expect(err).To(MatchError(ContainSubstring("per-VM event limit")))
+			Expect(err.Error()).To(ContainSubstring(actors[1].owner.apiID))
+			Expect(s.eventsRun).To(Equal(2))
+		})
+	})
+	It("charges shared work against the world limit", func(ctx SpecContext) {
+		replayDSTScenario(ctx, "shared-world-event-limit", func(s *dstSimulation) {
+			actors := dstMultiActors(s, 2)
+			s.budget.maxEvents = 1
+			s.scheduleOwned(actors[1].owner, 0, 0, "actor work", func() {})
+			s.schedule(time.Second, "shared work", func() {})
+			s.schedule(2*time.Second, "excess shared work", func() { Fail("excess work ran") })
+			err := s.runEvents(func() {})
+			Expect(err).To(MatchError(ContainSubstring("event limit")))
+			Expect(err.Error()).To(ContainSubstring("events=2/2 sharedWork=1"))
+			Expect(err.Error()).To(ContainSubstring("excess shared work"))
+		})
+	})
+	It("rejects work past the shared deadline with two actors pending", func(ctx SpecContext) {
+		replayDSTScenario(ctx, "shared-world-time-limit", func(s *dstSimulation) {
+			actors := dstMultiActors(s, 2)
+			for _, actor := range actors {
+				s.scheduleOwned(actor.owner, time.Hour+time.Millisecond, 0, actor.key.String(), func() { Fail("late work ran") })
+			}
+			err := s.runEvents(func() {})
+			Expect(err).To(MatchError(ContainSubstring("virtual time limit")))
+			Expect(err.Error()).To(ContainSubstring("pendingWork=2"))
+			for _, actor := range actors {
+				Expect(err.Error()).To(ContainSubstring(actor.key.String()))
+			}
+		})
+	})
+})

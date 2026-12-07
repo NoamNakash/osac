@@ -114,6 +114,7 @@ func (b *dstAAPBacklog) pumpRequests() {
 			return
 		}
 		b.requestQueue = slices.Delete(b.requestQueue, 0, 1)
+		b.sim.consumeOwned(entry.request.owner, "queue slot dispatch")
 		b.activeRequests++
 		b.maxActiveRequests = max(b.maxActiveRequests, b.activeRequests)
 		if b.activeRequests > b.profile.requestSlots {
@@ -125,7 +126,7 @@ func (b *dstAAPBacklog) pumpRequests() {
 		b.sim.record("AAP request sequence=%d call=%d processing owner=%s wait=%s active=%d/%d",
 			entry.sequence, request.id, request.owner.apiID, request.requestStartedAt.Sub(entry.queuedAt), b.activeRequests, b.profile.requestSlots)
 		service := b.profile.requestService + request.plan.settleAfter
-		b.sim.scheduleOrdered(service, dstBacklogPumpOrder, fmt.Sprintf("commit queued launch call=%d", request.id), func() {
+		b.sim.scheduleOwned(request.owner, service, dstBacklogPumpOrder, fmt.Sprintf("commit queued launch call=%d", request.id), func() {
 			request.settle(entry.transport)
 			b.activeRequests--
 			b.sim.record("AAP request sequence=%d call=%d slot released active=%d/%d",
@@ -165,6 +166,7 @@ func (b *dstAAPBacklog) pumpExecutions() {
 			b.sim.record("AAP execution sequence=%d job=%d skipped after cancellation", entry.sequence, op.launch.id)
 			continue
 		}
+		b.sim.consumeOwned(op.owner, "queue slot dispatch")
 		b.activeExecutions++
 		b.maxActiveExecutions = max(b.maxActiveExecutions, b.activeExecutions)
 		if b.activeExecutions > b.profile.executionSlots {
@@ -190,7 +192,7 @@ func (b *dstAAPBacklog) startProvisionExecution(op *dstOperation) {
 	if b.sim.aap.lateProvision {
 		duration = 35 * time.Second
 	}
-	b.sim.scheduleOrdered(duration, 0, "AAP execution creates VM resources", func() {
+	b.sim.scheduleOwned(op.owner, duration, 0, "AAP execution creates VM resources", func() {
 		if !op.canCreate {
 			b.finishExecution(op, "canceled before resource effects")
 			return
@@ -206,12 +208,12 @@ func (b *dstAAPBacklog) startProvisionExecution(op *dstOperation) {
 				op.settledAt = b.sim.clock.Now()
 				b.sim.aap.setJobStatus(strconv.Itoa(op.launch.id), "successful")
 				b.sim.record("provision terminal job=%d owner=%s", op.launch.id, op.owner.apiID)
-				b.sim.schedule(0, "VM ready observation "+op.actor.key.String(), op.actor.reconcile)
+				b.sim.scheduleOwned(op.owner, 0, 0, "VM ready observation "+op.actor.key.String(), op.actor.reconcile)
 			}
 			b.finishExecution(op, "provision terminal")
 		}
 		if b.sim.aap.provisionSettlementLag > 0 {
-			b.sim.schedule(b.sim.aap.provisionSettlementLag, "provision settlement lag", settle)
+			b.sim.scheduleOwned(op.owner, b.sim.aap.provisionSettlementLag, 0, "provision settlement lag", settle)
 		} else {
 			settle()
 		}
@@ -221,17 +223,17 @@ func (b *dstAAPBacklog) startProvisionExecution(op *dstOperation) {
 func (b *dstAAPBacklog) startDeprovisionExecution(op *dstOperation) {
 	if b.sim.aap.failDeprovision > 0 {
 		b.sim.aap.failDeprovision--
-		b.sim.scheduleOrdered(b.profile.deprovisionService, 0, "AAP deprovision fails", func() {
+		b.sim.scheduleOwned(op.owner, b.profile.deprovisionService, 0, "AAP deprovision fails", func() {
 			b.sim.aap.setJobStatus(strconv.Itoa(op.launch.id), "failed")
 			b.finishExecution(op, "deprovision failed")
 		})
 		return
 	}
-	b.sim.scheduleOrdered(b.profile.deprovisionService, 0, "AAP deprovision removes resources", func() {
+	b.sim.scheduleOwned(op.owner, b.profile.deprovisionService, 0, "AAP deprovision removes resources", func() {
 		b.sim.aap.removeOwnedResources(op, b.sim.aap.deletionTargets(op))
 		b.sim.aap.setJobStatus(strconv.Itoa(op.launch.id), "successful")
 		b.sim.record("deprovision terminal job=%d owner=%s", op.launch.id, op.owner.apiID)
-		b.sim.schedule(0, "VM delete observation "+op.actor.key.String(), op.actor.reconcile)
+		b.sim.scheduleOwned(op.owner, 0, 0, "VM delete observation "+op.actor.key.String(), op.actor.reconcile)
 		b.finishExecution(op, "deprovision terminal")
 	})
 }

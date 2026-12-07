@@ -373,3 +373,41 @@ replicas are manipulated to force cleanup. No new environment is required for
 local status-projection or cleanup-policy changes.
 
 BMaaS controller and automatic ExternalIPAttachment coverage is tracked by [OSAC-7619](https://redhat.atlassian.net/browse/OSAC-7619).
+
+### Congestion corpus and shared limits
+
+The congestion suite shares a virtual clock, fake Kubernetes store, simulated
+AAP endpoints and two simulated AAP queues across VM actors. It runs the
+production ComputeInstance reconciler and task engine. Envtest covers real
+API persistence separately. The AAP HTTP tests use the real Go client with
+loopback fixtures and run outside deterministic replay. These checks provide
+no deployed AAP throughput, provider fairness, or guest isolation evidence.
+
+Each world has a one-hour virtual deadline and a global work cap of 2,000
+times the number of VM keys. An individual owner is limited to 2,000 work
+items. Scheduled events count once globally. Actor-owned events, worker
+permits, inline launch receipt and queueing, and slot dispatch also count
+against the respective owner's limit. Shared queue pumps and other
+unattributed events count only globally. Work at the exact time or count
+limit is allowed. A further work item, a stranded worker, or pending queue
+entries after the event queue drains fails the run.
+
+From `osac-operator/`, run a paired replay of the full selection at seed 2:
+
+```bash
+KUBEBUILDER_ASSETS=/nonexistent go test ./internal/controller \
+  -run '^TestControllers$' -count=1 \
+  -args -ginkgo.label-filter=computeinstance-dst -ginkgo.fail-on-empty \
+  -dst-seed=2
+```
+
+Use the same selector with `-dst-corpus` instead of `-dst-seed=2` and add
+`-timeout=30m` before `-args` to replay all 100 seeds. Use the scenario's
+Ginkgo title as `-ginkgo.focus` to replay a narrower selection. The trace
+records the seed, scenario, revision, queue profile and actor identities.
+The existing launch and discovery boundary cases supply named before/at/after
+orders. The opt-in OSAC-8557 command above remains an expected lifecycle
+failure and separate from the passing corpus.
+
+The local 100-seed paired run passed all 104 selected specs in 1,081.292
+seconds of Go package test time.

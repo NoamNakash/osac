@@ -136,7 +136,7 @@ func (r *dstLaunchRequest) advance(s *dstSimulation, stage dstLaunchStage) {
 	// Processing and settlement each run in a scheduled event. Receipt and
 	// queueing occur inline when the worker reports a newly issued request.
 	if stage == dstLaunchReceived || stage == dstLaunchQueued {
-		s.consumeTransition("launch " + string(stage))
+		s.consumeOwned(r.owner, "launch "+string(stage))
 	}
 	if err := r.transition(stage, s.clock.Now()); err != nil {
 		s.fail("%v", err)
@@ -196,9 +196,9 @@ func (r *dstLaunchRequest) release(t *dstTransport, after time.Duration) {
 		s.aap.backlog.enqueueRequest(r, t, after)
 		return
 	}
-	s.scheduleOrdered(after, r.plan.commitOrder, fmt.Sprintf("process launch call=%d", r.id), func() {
+	s.scheduleOwned(r.owner, after, r.plan.commitOrder, fmt.Sprintf("process launch call=%d", r.id), func() {
 		r.advance(s, dstLaunchProcessing)
-		s.scheduleOrdered(r.plan.settleAfter, r.plan.commitOrder, fmt.Sprintf("settle launch call=%d", r.id), func() {
+		s.scheduleOwned(r.owner, r.plan.settleAfter, r.plan.commitOrder, fmt.Sprintf("settle launch call=%d", r.id), func() {
 			r.settle(t)
 		})
 	})
@@ -232,7 +232,7 @@ func (r *dstLaunchRequest) settle(t *dstTransport) {
 		s.fail("%v", err)
 	}
 	s.record("launch call=%d reply=%s job=%d", r.id, r.reply, r.jobID)
-	s.scheduleOrdered(r.plan.replyAfter, r.plan.replyOrder, fmt.Sprintf("deliver launch call=%d", r.id), func() {
+	s.scheduleOwned(r.owner, r.plan.replyAfter, r.plan.replyOrder, fmt.Sprintf("deliver launch call=%d", r.id), func() {
 		r.respond(t)
 	})
 }
