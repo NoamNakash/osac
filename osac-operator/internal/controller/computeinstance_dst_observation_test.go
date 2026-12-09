@@ -53,6 +53,38 @@ func dstEndpointCalls(t *dstTransport, endpoint dstEndpoint) []*dstCall {
 }
 
 var _ = Describe("ComputeInstance DST congestion observation recovery", Label(computeInstanceDSTLabel), func() {
+	It("handles a launch reply delivered after the same job completes", func(ctx SpecContext) {
+		replayDSTScenario(ctx, "job-completes-before-launch-reply", func(s *dstSimulation) {
+			_, call := dstStartStagedLaunch(s, dstLaunchPlan{
+				processAfter: time.Second,
+				replyAfter:   7 * time.Second,
+			})
+			sawCompletedBeforeReply := false
+			s.finishLifecycle(func() {
+				if s.ready {
+					Expect(dstJob(s.instance(), computeInstanceProvisionTask).JobID).To(Equal(strconv.Itoa(call.launch.jobID)))
+				}
+				op := s.aap.operations[call.launch.jobID]
+				if op == nil || op.settledAt.IsZero() || call.clientDone || sawCompletedBeforeReply {
+					return
+				}
+				job, err := s.aap.GetJob(s.ctx, strconv.Itoa(call.launch.jobID))
+				Expect(err).NotTo(HaveOccurred())
+				Expect(job.Status).To(Equal("successful"))
+				Expect(dstJob(s.instance(), computeInstanceProvisionTask).JobID).To(BeEmpty())
+				Expect(s.ready).To(BeFalse())
+				sawCompletedBeforeReply = true
+			})
+			Expect(sawCompletedBeforeReply).To(BeTrue())
+			dstExpectCommittedLaunch(s, call, dstReplyDelivered)
+			op := s.aap.operations[call.launch.jobID]
+			Expect(op.settledAt.Before(call.clientAt)).To(BeTrue(), s.traceText)
+			Expect(call.clientAt.Before(call.launch.deadline)).To(BeTrue())
+			Expect(dstActorOperations(s, []*dstActor{s.actors[s.key]}, dstProvision)).To(HaveLen(1))
+			s.expectCleanProvider()
+		})
+	})
+
 	It("delivers the original Get snapshot after provisioning becomes terminal", func(ctx SpecContext) {
 		replayDSTScenario(ctx, "delayed-get-snapshot", func(s *dstSimulation) {
 			t, launch := dstStartStagedLaunch(s, dstLaunchPlan{replyAfter: time.Millisecond})
